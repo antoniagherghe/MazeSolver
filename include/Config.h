@@ -28,7 +28,7 @@
 
 /* Sensor index 0 should be the LEFT-most sensor (looking in the
    driving direction). If index 0 is on the right, set this to 1. */
-#define SENSOR_REVERSE_ORDER  0
+#define SENSOR_REVERSE_ORDER  1   /* CONFIRMED: S17 is the car's left-most sensor */
 
 /* Sensors to ignore (bit i = raw sensor S<row>i, before SENSOR_REVERSE_ORDER).
    They always read "no line". S14 and S15 read black on white at every RV1
@@ -46,6 +46,10 @@
 #define MOTOR_LEFT_INVERT     1
 #define MOTOR_RIGHT_INVERT    0
 
+/* Motors do not turn below a certain PWM on the floor. Every non-zero command
+   is mapped to MOTOR_MIN_DUTY..100 so small corrections still move the wheel. */
+#define MOTOR_MIN_DUTY        15
+
 /* ==========================================================
    HW TEST
    ========================================================== */
@@ -56,7 +60,7 @@
    LINE FOLLOWER (start conservative, tune later)
    ========================================================== */
 #define LF_LOOP_MS            2     /* control period, 500 Hz */
-#define LF_BASE_SPEED         25    /* % */
+#define LF_BASE_SPEED         35    /* % (25 did not move the car on the floor) */
 #define LF_MAX_SPEED          60    /* % clamp per wheel */
 #define LF_KP                 8.0f  /* % per 1000 units of position error */
 #define LF_KD                 40.0f /* % per 1000 units of error change per loop */

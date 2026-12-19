@@ -140,8 +140,19 @@ void PrintBits(uint8_t v)
 }
 
 /* ---------- motors ---------- */
+static int16_t min_duty(int16_t v)
+{
+    if (v == 0) return 0;
+    int32_t a = (v < 0) ? -(int32_t)v : v;
+    if (a > 100) a = 100;
+    a = MOTOR_MIN_DUTY + (a * (100 - MOTOR_MIN_DUTY)) / 100;
+    return (int16_t)((v < 0) ? -a : a);
+}
+
 void Motors_Set(int16_t left, int16_t right)
 {
+    left  = min_duty(left);
+    right = min_duty(right);
 #if MOTOR_LEFT_INVERT
     left = (int16_t)-left;
 #endif
