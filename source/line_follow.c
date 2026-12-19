@@ -124,6 +124,8 @@ void LineFollow_Run(void)
     for (uint8_t i = 0; i < 8U; i++) if (validMask & (1U << i)) validCount++;
     const uint8_t leftEdge   = (uint8_t)(LEFT_EDGE & validMask);
     const uint8_t rightEdge  = (uint8_t)(RIGHT_EDGE & validMask);
+    const uint8_t rightOuter = (uint8_t)((0x80U & validMask) ? 0x80U : (0x40U & validMask));
+    uint32_t tLost = 0;             /* line missing since (0 = line seen) */
     const uint8_t centerAll  = (uint8_t)(CENTER_ALL & validMask);
     /* a turn ends when the new line reaches the 2nd sensor on the turn side; the PID then
        finishes the turn smoothly. The old line moves to the other side, so it never counts. */
@@ -274,8 +276,11 @@ void LineFollow_Run(void)
             /* ---- junction detection ---- */
             /* a branch covers BOTH outer sensors on its side; a wide line drifting sideways
                touches only one of them */
-            bool jl = (leftEdge  != 0U) && ((bits & leftEdge)  == leftEdge)  && ((bits & centerAll) != 0U);
-            bool jr = (rightEdge != 0U) && ((bits & rightEdge) == rightEdge) && ((bits & centerAll) != 0U);
+            /* left: any of sensors 0-1 (a line held at 4-5 cannot drift there, the gap is in
+               between); right: the outermost sensor 7, which a wide line drifting from 4-5
+               onto 6 does not reach but a real branch always covers */
+            bool jl = (leftEdge  != 0U) && ((bits & leftEdge) != 0U)  && ((bits & centerAll) != 0U);
+            bool jr = (rightOuter != 0U) && ((bits & rightOuter) != 0U) && ((bits & centerAll) != 0U);
             float offC = posAvg - (float)LF_TARGET_POS;
             if (offC < 0.0f) offC = -offC;
             bool centred = offC <= (float)LF_JUNC_MAX_OFF;
@@ -311,7 +316,7 @@ void LineFollow_Run(void)
         if (st == ST_JUNCTION) {
             /* creep straight so the wheels end up over the junction, note the branches */
             if (bits & leftEdge)  seenLeft = true;
-            if (bits & rightEdge) seenRight = true;
+            if (bits & rightOuter) seenRight = true;
             l = r = LF_INCH_SPEED;
             Motors_Set(l, r);
             if ((uint32_t)(now - tState) >= LF_INCH_MS) {
@@ -434,6 +439,8 @@ void LineFollow_Run(void)
             if (d <= gapReach) { pos = gapCenter; inGap = true; }
         }
 
+        if (n > 0U || inGap) tLost = 0U;
+
         if ((n > 0U && n < validCount) || inGap) {
             if (!inGap) { tSeen = now; lastPos = pos; }
             /* smoothed position, only from plain line readings (not junction patterns) */
@@ -481,7 +488,13 @@ void LineFollow_Run(void)
             /* all black but not yet a junction/finish: keep going straight */
             l = r = LF_BASE_SPEED;
             Motors_Set(l, r);
+        } else if (tLost == 0U || (uint32_t)(now - tLost) < LF_LOST_CONFIRM_MS) {
+            /* line missing for a moment (noise, a seam, a wobble): keep driving as before
+               until it is gone for LF_LOST_CONFIRM_MS */
+            if (tLost == 0U) tLost = now ? now : 1U;
+            Motors_Set(l, r);
         } else {
+            tLost = 0U;
             /* line lost: at the edge = abrupt curve, spin toward it;
                near the centre = dead end, U-turn to the left */
             integ = 0.0f; fresh = true;

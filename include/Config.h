@@ -84,7 +84,7 @@
 #define LF_MIN_SPEED          16    /* % (was 20) */
 /* Junctions (left priority): branch seen for LF_JUNC_CONFIRM loops -> keep driving
    straight LF_INCH_MS (noting the branches), then turn.                            [CALIBRATE] */
-#define LF_JUNC_CONFIRM       5     /* loops (2 ms each) */
+#define LF_JUNC_CONFIRM       8     /* loops (2 ms each): 16 ms, filters noise (was 5) */
 /* A junction only counts if the line was centred just before (smoothed distance from
    LF_TARGET_POS below this), so a wobble is not taken for a junction. */
 #define LF_JUNC_MAX_OFF       1300
@@ -112,6 +112,9 @@
 #define LF_CORNER_POS         2500
 /* Ignored sensors leave a gap; the line may hide in it for at most this long. */
 #define LF_GAP_MS             150
+/* The line must be missing this long before the car reacts (dead end / lost line).
+   Shorter dropouts (sensor noise, tape seams, a wobble) are ignored. */
+#define LF_LOST_CONFIRM_MS    80
 
 /* Finish: the end of the track is a big black rectangle. All sensors black for
    this long = finish, the car stops. A crossing line passes much faster. [CALIBRATE] */
