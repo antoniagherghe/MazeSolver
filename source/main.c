@@ -11,6 +11,7 @@
 #include "line_follow.h"
 #include "maze_run.h"
 #include "calib.h"
+#include "spin_test.h"
 
 int main(void)
 {
@@ -40,6 +41,8 @@ int main(void)
     MazeRun();
 #elif APP_MODE == APP_MODE_CALIB
     Calib_Run();
+#elif APP_MODE == APP_MODE_SPINTEST
+    SpinTest_Run();
 #else
 #error "Set APP_MODE in Config.h"
 #endif

@@ -8,8 +8,9 @@
 #define APP_MODE_LINEFOLLOW   2   /* PD line follower */
 #define APP_MODE_MAZE         3   /* SW2 = try 1 (learn), SW3 = try 2 (fast) */
 #define APP_MODE_CALIB        4   /* guided sensor calibration, black line on white */
+#define APP_MODE_SPINTEST     5   /* spin / U-turn tests, SW2 = next test, SW3 = repeat */
 
-#define APP_MODE              APP_MODE_LINEFOLLOW
+#define APP_MODE              APP_MODE_SPINTEST
 
 /* Debug prints go through semihosting (IDE Console, only while
    debugging). They are slow, keep them rare. 0 = off. */
