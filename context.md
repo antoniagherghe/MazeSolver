@@ -97,7 +97,12 @@ owner wants slow, steady and controlled first.
   never reached it). The flash held only the last run, 2 events: J L (LS) after 652 ms, then a
   "finish" 2.5 s later, most likely the car being lifted (`tools/course_try1_2026-12-19b.txt`).
   Fixed in feat/spin-turns: left-only lost-line spin, 250 ms blank, branch memory, left spin
-  gain, finish only while driving, 7-run history. NOT yet tested on the mat.
+  gain, finish only while driving, 7-run history.
+- 2026-12-19, try 1 with 16d8a39: **worked really well** (owner), reached the finish.
+  `tools/course_try1_2026-12-19c.txt` (+ raw sector `.bin`): 25 events, 4 dead ends (left
+  spin 1018-1060 ms each), plan 17 events. Spin times: left 90 deg 464-560 ms, right 90 deg
+  296-374 ms (left still ~1.45x slower). One junction left turn took only 80 ms (E 8, right
+  after a dead end): the spin caught the straight line, so the car really went straight.
 
 ## 5. Next steps
 1. Flash feat/spin-turns, run try 1, read the recording, draw the map, compare with the mat.
