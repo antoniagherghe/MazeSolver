@@ -4,7 +4,7 @@
 #include "fsl_debug_console.h"
 
 #define CRS_MAGIC    0x43525331UL   /* "CRS1" */
-#define CRS_VERSION  1U
+#define CRS_VERSION  2U   /* 2: run number (seq), spin time per event */
 
 void Course_Reset(crs_plan_t *p)
 {
@@ -113,11 +113,11 @@ static void dump_one(const char *name, const crs_plan_t *p, bool ok)
     PRINTF("#COURSE %s %u\r\n", name, p->count);
     for (uint16_t i = 0; i < p->count; i++) {
         const crs_event_t *e = &p->ev[i];
-        PRINTF("E %u %c %c %c%c%c %u\r\n", i,
+        PRINTF("E %u %c %c %c%c%c %u %u\r\n", i,
                e->type == EV_JUNC ? 'J' : e->type == EV_CORNER ? 'C' : e->type == EV_DEAD ? 'D' : e->type == EV_STOP ? 'X' : 'F',
                e->turn,
                (e->exits & EX_L) ? 'L' : '-', (e->exits & EX_S) ? 'S' : '-', (e->exits & EX_R) ? 'R' : '-',
-               e->segMs);
+               e->segMs, e->spinMs);
     }
 }
 

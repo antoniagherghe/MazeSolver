@@ -5,18 +5,29 @@
  *    The PID holds the line at LF_TARGET_POS: under the working sensors 4-5, not next to
  *    the ignored sensors 2-3, so a centred (wide) line always gives a clean reading.
  *  - PID steering: P + I (clamped, reset when the line is lost) + D. Slower in curves.
- *  - Junction: a branch covering both sensors 0-1 (left) or 6-7 (right) while the centre still
- *    sees the line and the line was centred just before (not in a sharp curve), or all
- *    sensors black. The car creeps forward LF_INCH_MS so the wheels
- *    are over the junction, remembering which branches it saw, then takes:
- *      LEFT if there was one, else STRAIGHT if the line goes on, else RIGHT, else U-turn.
- *    A 90-degree corner is a junction with one branch. Left/right turns are a smooth arc
- *    (inner wheel stopped) that hands over to the PID as soon as the new line reaches the
- *    2nd sensor on that side. U-turns stop, spin slowly in place with both wheels until the
- *    line is under the middle of the bar, pause, then go on.
- *  - Finish: all sensors black for LF_FINISH_MS (also while creeping) -> stop, LED on.
- *  - Line lost while running: lost at the edge = abrupt curve, spin toward it;
- *    lost near the centre = dead end, U-turn (slow spin, LF_UTURN_DIR, until the line is found).
+ *    When a branch shows on an outer sensor next to the line, the PID steers on the centre
+ *    sensors only, so a junction does not yank the car sideways.
+ *    After every stop the speed ramps up from LF_MIN_SPEED (soft start).
+ *  - Junction: a branch on sensors 0-1 (left) or 7 (right) while the centre still sees the
+ *    line and the line was centred just before (not in a sharp curve), or all sensors
+ *    black. The car creeps forward LF_INCH_MS, still steered by the PID on the centre
+ *    sensors, so the wheels end up over the junction, remembering the branches it saw,
+ *    then takes: LEFT if there was one, else STRAIGHT if the line goes on, else RIGHT,
+ *    else U-turn.
+ *  - Every turn (junction, corner, U-turn, line lost at the edge) is the same move, with no
+ *    fixed angle: stop, spin in place toward the chosen side until the line is under the
+ *    middle of the bar, stop, then follow it forward with the PID. The spin first has to
+ *    leave the line it is on (centre white for LF_TURN_LEAVE_MS) and slows down once the
+ *    new line shows on the leading side of the bar.
+ *  - Finish: all sensors black for LF_FINISH_MS while driving forward (following or
+ *    creeping) -> stop, LED on. Not while spinning: a car lifted off the mat also reads
+ *    all black.
+ *  - Line lost while running: lost at the edge = abrupt curve, spin toward it.
+ *    Lost near the centre (the line ended under the bar): spin LEFT until a line is found
+ *    (right only if a right branch, and no left one, was seen just before). How long that
+ *    took tells what it was: short = the line had only drifted, about 90 degrees = a
+ *    corner the junction check missed, about 180 degrees = a dead end. The 90-degree time
+ *    is learned from the junction left turns (LF_SPIN_90_MS until then).
  *  - Ignored sensors (SENSOR_IGNORE_RAW) leave a gap: if the line vanishes right after it was
  *    seen next to the gap it is assumed to be inside it, but only for LF_GAP_MS.
  *  - While idle (DEBUG_PRINT) the sensors and position are printed when they change.
@@ -27,7 +38,7 @@
 #include "fsl_debug_console.h"
 #include "course.h"
 
-typedef enum { ST_IDLE, ST_ARMING, ST_RUN, ST_JUNCTION, ST_TURN, ST_SCAN, ST_DONE } lf_state_t;
+typedef enum { ST_IDLE, ST_ARMING, ST_RUN, ST_JUNCTION, ST_TURN, ST_DONE } lf_state_t;
 
 #define LEFT_EDGE   0x03U   /* positions 0-1 (line order, 0 = left) */
 #define RIGHT_EDGE  0xC0U   /* positions 6-7 */
@@ -79,6 +90,127 @@ static void stop_motors(void)
     Motors_Brake(); DelayMs(150); Motors_Stop();
 }
 
+/* brake for LF_SPIN_BRAKE_MS, then coast: a full, gentle stop */
+static void brake_then_coast(uint32_t tp)
+{
+    if (tp < LF_SPIN_BRAKE_MS) Motors_Brake(); else Motors_Stop();
+}
+
+/* ---- PID on the line position error ---- */
+typedef struct {
+    float integ;
+    int32_t hist[LF_D_WINDOW];      /* past errors: D over LF_D_WINDOW loops, smoother with digital sensors */
+    uint8_t idx;
+    bool fresh;                     /* first sample after (re)acquiring: no D kick */
+} lf_pid_t;
+
+static void pid_reset(lf_pid_t *p)
+{
+    p->integ = 0.0f;
+    p->fresh = true;
+}
+
+/* steering correction in %: > 0 = line to the right, speed up the left wheel */
+static float pid_step(lf_pid_t *p, int32_t err)
+{
+    if (p->fresh) {
+        p->fresh = false;
+        for (uint8_t i = 0; i < LF_D_WINDOW; i++) p->hist[i] = err;
+    }
+    int32_t oldErr = p->hist[p->idx];             /* error LF_D_WINDOW loops ago */
+    p->hist[p->idx] = err;
+    p->idx = (uint8_t)((p->idx + 1U) % LF_D_WINDOW);
+
+    p->integ += (float)err * ((float)LF_LOOP_MS / 1000.0f);
+    if (p->integ >  LF_I_LIMIT) p->integ =  LF_I_LIMIT;
+    if (p->integ < -LF_I_LIMIT) p->integ = -LF_I_LIMIT;
+
+    return LF_KP * (float)err / 1000.0f
+         + LF_KI * p->integ / 1000.0f
+         + LF_KD * (float)(err - oldErr) / (1000.0f * (float)LF_D_WINDOW);
+}
+
+/* spin in place: dir -1 = left, +1 = right. For the first LF_SPIN_KICK_MS after starting
+   (or reversing) both wheels get a short LF_SPIN_KICK_SPEED nudge to break static friction,
+   then drop to sp. Without it the weak wheel (left wheel backward) stays put and the car
+   pivots around it. */
+static void spin_motors(int32_t dir, int32_t sp, uint32_t tSinceStart)
+{
+    if (tSinceStart < LF_SPIN_KICK_MS) sp = LF_SPIN_KICK_SPEED;
+    /* spin left runs both wheels in their weak direction: same turning speed as right */
+    if (dir < 0) sp = (int32_t)((float)sp * LF_SPIN_LEFT_GAIN + 0.5f);
+    if (dir < 0) Motors_Set((int16_t)-sp, (int16_t)sp);
+    else         Motors_Set((int16_t)sp, (int16_t)-sp);
+}
+
+/* ---- turn: spin in place toward a side until the line is under the middle ---- */
+typedef enum { SPIN_BUSY, SPIN_DONE, SPIN_TIMEOUT } spin_result_t;
+/* why the car spins: decides what is recorded when the line is found */
+typedef enum { SPIN_FOR_JUNCTION, SPIN_FOR_CURVE, SPIN_FOR_LOST } spin_reason_t;
+
+typedef struct {
+    int32_t dir;                    /* -1 left, +1 right */
+    uint8_t phase;                  /* 0 stop, 1 spin, 2 settle */
+    uint32_t tPhase;
+    bool armed;                     /* left the line it started on: the next line counts */
+    bool approach;                  /* new line seen on the leading side: slow down */
+    uint32_t tClear;                /* centre white since (0 = sees the line) */
+    uint32_t spinMs;                /* time spinning until the line was found */
+    spin_reason_t reason;
+} lf_spin_t;
+
+static void spin_start(lf_spin_t *s, int32_t dir, uint32_t now, spin_reason_t reason)
+{
+    s->reason = reason;
+    s->spinMs = 0U;
+    s->dir = (dir < 0) ? -1 : 1;
+    s->phase = 0U;
+    s->tPhase = now;
+    s->armed = false;
+    s->approach = false;
+    s->tClear = 0U;
+}
+
+/* leading = sensors on the turn side (the new line comes in there first),
+   centre = sensors that end the turn */
+static spin_result_t spin_step(lf_spin_t *s, uint8_t bits, uint32_t now, uint8_t leftEdge,
+                               uint8_t rightEdge, uint8_t centre)
+{
+    uint32_t tp = now - s->tPhase;
+    if (s->phase == 0U) {                         /* stop completely: no momentum */
+        brake_then_coast(tp);
+        if (tp >= LF_SPIN_STOP_MS) { s->phase = 1U; s->tPhase = now; }
+        return SPIN_BUSY;
+    }
+    if (s->phase == 2U) {                         /* stand still on the new line */
+        brake_then_coast(tp);
+        return (tp >= LF_SPIN_SETTLE_MS) ? SPIN_DONE : SPIN_BUSY;
+    }
+
+    bool centreSees = (bits & centre) != 0U;
+    if (!s->armed) {
+        /* the centre must stay white for a while: a 2 ms noise blip does not count */
+        if (centreSees) {
+            s->tClear = 0U;
+        } else {
+            if (s->tClear == 0U) s->tClear = now ? now : 1U;
+            if ((uint32_t)(now - s->tClear) >= LF_TURN_LEAVE_MS) s->armed = true;
+        }
+    }
+    uint8_t leading = (s->dir < 0) ? leftEdge : rightEdge;
+    if (s->armed && (bits & leading) != 0U) s->approach = true;
+
+    spin_motors(s->dir, s->approach ? LF_SPIN_SLOW_SPEED : LF_SPIN_SPEED, tp);
+
+    if (tp > LF_TURN_TIMEOUT_MS) return SPIN_TIMEOUT;
+    if (s->armed && tp >= LF_TURN_MIN_MS && centreSees) {
+        Motors_Brake();
+        s->spinMs = tp;
+        s->phase = 2U; s->tPhase = now;
+    }
+    return SPIN_BUSY;
+}
+
 /* ---- course memory (try 1 learns, try 2 replays) ---- */
 typedef enum { LFM_LEARN, LFM_REPLAY } lf_mode_t;
 static crs_plan_t s_rec;        /* try 1 recording */
@@ -114,6 +246,37 @@ static uint8_t turn_exit(char t)
     return (t == 'L') ? EX_L : (t == 'R') ? EX_R : (t == 'S') ? EX_S : 0U;
 }
 
+/* ---- what a lost-line spin found, from how long it took ---- */
+typedef enum { LOST_DRIFT, LOST_CORNER, LOST_DEAD } lost_kind_t;
+
+static uint32_t s_t90 = LF_SPIN_90_MS;   /* learned: time to find a line 90 deg to the left */
+
+/* a junction left turn took spinMs: a turn of at most ~90 degrees (the axle is on the
+   junction). Smooth it into the estimate, within sane limits. */
+static void learn_t90(uint32_t spinMs)
+{
+    if (spinMs < LF_SPIN_90_MIN_MS || spinMs > LF_SPIN_90_MAX_MS) return;
+    s_t90 = (s_t90 + spinMs) / 2U;
+}
+
+/* spin after the line ended under the bar. The bar finds a corner line at < 90 degrees
+   (the axle is behind the corner) and the line it came on at 180 degrees (a dead end).
+   branchSeen: a branch on the spin side showed just before the line ended = corner. */
+static lost_kind_t classify_lost(uint32_t spinMs, bool branchSeen)
+{
+    if (branchSeen) return LOST_CORNER;
+    if ((float)spinMs < LF_LOST_DRIFT_FRAC * (float)s_t90) return LOST_DRIFT;
+    if ((float)spinMs < LF_LOST_CORNER_FRAC * (float)s_t90) return LOST_CORNER;
+    return LOST_DEAD;
+}
+
+/* the last recorded event gets the spin time of its turn */
+static void note_spin(crs_plan_t *p, uint32_t spinMs)
+{
+    if (p->count == 0U) return;
+    p->ev[p->count - 1U].spinMs = (uint16_t)((spinMs > 65535U) ? 65535U : spinMs);
+}
+
 #if DEBUG_PRINT
 static void print_plan(const crs_plan_t *p)
 {
@@ -134,12 +297,9 @@ void LineFollow_Run(void)
     uint32_t tLoop = 0, tState = 0, tSeen = 0, tPrint = 0, tLed = 0;
     int32_t err = 0, lastPos = 0;
     int16_t l = 0, r = 0;
-    float integ = 0.0f;
-    bool fresh = true;              /* first sample after (re)acquiring: no D kick */
+    lf_pid_t pid = { 0 };
+    pid_reset(&pid);
     float posAvg = (float)LF_TARGET_POS;  /* smoothed line position (~20 ms), for junction checks */
-    int32_t errHist[LF_D_WINDOW];   /* past errors: D over LF_D_WINDOW loops, smoother with digital sensors */
-    uint8_t errIdx = 0;
-    for (uint8_t i = 0; i < LF_D_WINDOW; i++) errHist[i] = 0;
 
     uint8_t validMask = Sensors_ValidMask();
     uint8_t validCount = 0;
@@ -149,23 +309,19 @@ void LineFollow_Run(void)
     const uint8_t rightOuter = (uint8_t)((0x80U & validMask) ? 0x80U : (0x40U & validMask));
     uint32_t tLost = 0;             /* line missing since (0 = line seen) */
     const uint8_t centerAll  = (uint8_t)(CENTER_ALL & validMask);
-    /* a turn ends when the new line reaches the 2nd sensor on the turn side; the PID then
-       finishes the turn smoothly. The old line moves to the other side, so it never counts. */
-    const uint8_t catchLeft  = (uint8_t)((0x02U & validMask) ? 0x02U : (0x01U & validMask));
-    const uint8_t catchRight = (uint8_t)((0x40U & validMask) ? 0x40U : (0x80U & validMask));
     int32_t gapCenter = 0, gapReach = 0;
     bool hasGap = gap_info(&gapCenter, &gapReach);
 
     /* junction / turn bookkeeping */
     uint8_t juncCount = 0;          /* consecutive samples that look like a junction */
     bool seenLeft = false, seenRight = false;
+    bool candLeft = false, candRight = false;   /* branches seen while the junction is confirmed */
+    uint32_t tLeftSeen = 0, tRightSeen = 0;     /* last time a branch showed on that side */
+    uint32_t tLostAt = 0;           /* when the line was lost (lost-line spin) */
+    bool lostBranch = false;        /* a branch on the spin side showed just before the loss */
     bool allBlack = false;
     uint32_t tAllBlack = 0;
-    int32_t turnDir = 0;            /* -1 left, +1 right */
-    bool turnArc = false;           /* true: arc (inner wheel stopped), false: spin in place */
-    uint8_t spinPhase = 0U;         /* spin: 0 stop, 1 spin, 2 settle */
-    uint8_t scanPhase = 0U;         /* scan: 0 stop, 1 left, 2 right, 3 back, 5 settle */
-    uint32_t scanStart = 0;
+    lf_spin_t spin = { 0 };
     const char *why = "";
 
     /* course memory */
@@ -174,7 +330,7 @@ void LineFollow_Run(void)
     uint16_t planIdx = 0;           /* replay: next plan event */
     uint32_t blankUntil = 0;        /* replay: ignore junctions until then (straight through) */
     uint32_t turnBlankUntil = 0;    /* no junction checks until then (just finished a turn) */
-    float baseCmd = (float)LF_BASE_SPEED;  /* replay: smoothed base speed */
+    float baseCmd = (float)LF_MIN_SPEED;  /* smoothed base speed: soft start, replay sprint */
     bool saveOk = false;
     char choice = 'S';
 
@@ -233,7 +389,7 @@ void LineFollow_Run(void)
 
         /* LED: off idle, fast blink arming, on running, slow blink turning;
            after try 1: slow blink = course saved, fast blink = save failed */
-        uint32_t ledPeriod = (st == ST_ARMING) ? 80U : (st == ST_TURN || st == ST_SCAN) ? 300U : 0U;
+        uint32_t ledPeriod = (st == ST_ARMING) ? 80U : (st == ST_TURN) ? 300U : 0U;
         if (st == ST_DONE && mode == LFM_LEARN) ledPeriod = saveOk ? 500U : 100U;
         if (ledPeriod) {
             if ((uint32_t)(now - tLed) >= ledPeriod) { tLed = now; LedRed_Toggle(); }
@@ -242,9 +398,10 @@ void LineFollow_Run(void)
         }
 
         if (st == ST_ARMING && (uint32_t)(now - tState) >= LF_START_DELAY_MS) {
-            st = ST_RUN; tSeen = now; integ = 0.0f; lastPos = 0; fresh = true;
+            st = ST_RUN; tSeen = now; lastPos = 0; pid_reset(&pid);
             juncCount = 0; allBlack = false; posAvg = (float)LF_TARGET_POS;
-            tSeg = now; blankUntil = 0; baseCmd = (float)LF_BASE_SPEED;
+            tLeftSeen = 0U; tRightSeen = 0U;
+            tSeg = now; blankUntil = 0; baseCmd = (float)LF_MIN_SPEED;
 #if DEBUG_PRINT
             PRINTF("GO (%s)\r\n", mode == LFM_LEARN ? "try 1: learn" : "try 2: replay");
 #endif
@@ -274,8 +431,9 @@ void LineFollow_Run(void)
         int32_t pos = 0;
         uint8_t n = line_position(bits, &pos);
 
-        /* finish rectangle: all black long enough, in any moving state */
-        if (n == validCount) {
+        /* finish rectangle: all black long enough while driving forward. Not while spinning:
+           a car lifted off the mat also reads all black, and must not save a false course */
+        if (n == validCount && (st == ST_RUN || st == ST_JUNCTION)) {
             if (!allBlack) { allBlack = true; tAllBlack = now; }
             if ((uint32_t)(now - tAllBlack) >= LF_FINISH_MS) {
                 st = ST_DONE; stop_motors();
@@ -305,8 +463,6 @@ void LineFollow_Run(void)
 
         if (st == ST_RUN) {
             /* ---- junction detection ---- */
-            /* a branch covers BOTH outer sensors on its side; a wide line drifting sideways
-               touches only one of them */
             /* left: any of sensors 0-1 (a line held at 4-5 cannot drift there, the gap is in
                between); right: the outermost sensor 7, which a wide line drifting from 4-5
                onto 6 does not reach but a real branch always covers */
@@ -320,10 +476,20 @@ void LineFollow_Run(void)
                many sensors: no junction checks until LF_TURN_BLANK_MS after a turn, and an
                all-black reading only counts when the line was centred before it */
             bool afterTurn = (int32_t)(now - turnBlankUntil) < 0;
-            if (!afterTurn && centred && (jl || jr || (n == validCount && (int32_t)(now - blankUntil) >= 0)))
+            /* a branch pattern (outer sensor + centre), for the lost-line spin */
+            if ((bits & leftEdge) != 0U && (bits & centerAll) != 0U)   tLeftSeen = now ? now : 1U;
+            if ((bits & rightOuter) != 0U && (bits & centerAll) != 0U) tRightSeen = now ? now : 1U;
+            bool allB = (n == validCount && (int32_t)(now - blankUntil) >= 0);
+            if (!afterTurn && centred && (jl || jr || allB)) {
+                /* remember every branch seen while confirming: a skewed junction can show
+                   its left branch first and have it gone before the creep starts */
+                if (juncCount == 0U) { candLeft = false; candRight = false; }
+                if (jl || allB) candLeft = true;
+                if (jr || allB) candRight = true;
                 juncCount++;
-            else
+            } else {
                 juncCount = 0;
+            }
             if (LF_REPLAY_STRAIGHT_THROUGH && juncCount >= LF_JUNC_CONFIRM && mode == LFM_REPLAY && planIdx < s_plan.count) {
                 /* replay: a junction the plan says to go straight through -> no stopping */
                 uint16_t q = planIdx;
@@ -342,7 +508,7 @@ void LineFollow_Run(void)
             }
             if (juncCount >= LF_JUNC_CONFIRM) {
                 st = ST_JUNCTION; tState = now;
-                seenLeft = false; seenRight = false;
+                seenLeft = candLeft; seenRight = candRight;
                 juncCount = 0;
 #if DEBUG_PRINT
                 PRINTF("JUNCTION S="); PrintBits(bits); PRINTF("\r\n");
@@ -352,11 +518,19 @@ void LineFollow_Run(void)
         }
 
         if (st == ST_JUNCTION) {
-            /* creep straight so the wheels end up over the junction, note the branches */
+            /* creep forward so the wheels end up over the junction, note the branches.
+               Steered by the PID on the centre sensors only (the branches would pull it). */
             if (bits & leftEdge)  seenLeft = true;
             if (bits & rightOuter) seenRight = true;
-            l = r = LF_INCH_SPEED;
-            Motors_Set(l, r);
+            {
+                int32_t cpos = 0;
+                float corr = 0.0f;
+                if (line_position((uint8_t)(bits & centerAll), &cpos) != 0U)
+                    corr = pid_step(&pid, cpos - LF_TARGET_POS);
+                l = clamp16((int32_t)((float)LF_INCH_SPEED + corr), -LF_MAX_SPEED, LF_MAX_SPEED);
+                r = clamp16((int32_t)((float)LF_INCH_SPEED - corr), -LF_MAX_SPEED, LF_MAX_SPEED);
+                Motors_Set(l, r);
+            }
             if ((uint32_t)(now - tState) >= LF_INCH_MS) {
                 bool straight = (bits & centerAll) != 0U;
                 uint8_t opt = (uint8_t)((seenLeft ? EX_L : 0U) | (straight ? EX_S : 0U) | (seenRight ? EX_R : 0U));
@@ -377,149 +551,66 @@ void LineFollow_Run(void)
                     (void)Course_Add(&s_rec, (cnt >= 2U) ? EV_JUNC : (cnt == 1U) ? EV_CORNER : EV_DEAD,
                                      opt, choice, (uint32_t)(tState - tSeg));
                 }
-                if (choice == 'L')      { turnDir = -1; turnArc = true;  why = "LEFT"; }
-                else if (choice == 'S') { turnDir = 0;                     why = "STRAIGHT"; }
-                else if (choice == 'R') { turnDir = 1;  turnArc = true;  why = "RIGHT"; }
-                else                    { turnDir = LF_UTURN_DIR; turnArc = false; why = "UTURN"; }
+                int32_t turnDir = (choice == 'L') ? -1 : (choice == 'R') ? 1 : (choice == 'S') ? 0 : LF_UTURN_DIR;
+                why = (choice == 'L') ? "LEFT" : (choice == 'R') ? "RIGHT" : (choice == 'S') ? "STRAIGHT" : "UTURN";
 #if DEBUG_PRINT
                 PRINTF("  -> %s (L=%d R=%d straight=%d)%s\r\n", why, seenLeft, seenRight, straight,
                        mode == LFM_REPLAY ? " [plan]" : "");
 #endif
                 if (turnDir == 0) {
-                    st = ST_RUN; tSeen = now; fresh = true; integ = 0.0f; posAvg = (float)LF_TARGET_POS;
+                    st = ST_RUN; tSeen = now; pid_reset(&pid); posAvg = (float)LF_TARGET_POS;
                     tSeg = now;
                 } else {
-                    st = ST_TURN; tState = now; spinPhase = 0U;
+                    st = ST_TURN; spin_start(&spin, turnDir, now, SPIN_FOR_JUNCTION);
                 }
-            }
-            continue;
-        }
-
-        if (st == ST_SCAN) {
-            /* unsure where the line went: stop, look a little left, then right, then back to
-               the middle. Any sensor seeing the line -> stop and follow it again.
-               Nothing found -> it really is a dead end -> U-turn. */
-            uint32_t tp = now - tState;
-            if (scanPhase >= 1U && scanPhase <= 3U && n > 0U && n < validCount) {
-                Motors_Brake();
-                scanPhase = 5U; tState = now;
-#if DEBUG_PRINT
-                PRINTF("  scan found the line S="); PrintBits(bits); PRINTF("\r\n");
-#endif
-                continue;
-            }
-            switch (scanPhase) {
-            case 0U:   /* stop */
-                if (tp < LF_SPIN_BRAKE_MS) Motors_Brake(); else Motors_Stop();
-                l = r = 0;
-                if (tp >= LF_SCAN_STOP_MS) { scanPhase = 1U; tState = now; }
-                break;
-            case 1U:   /* look left */
-                l = -LF_SCAN_SPEED; r = LF_SCAN_SPEED; Motors_Set(l, r);
-                if (tp >= LF_SCAN_SIDE_MS) { scanPhase = 2U; tState = now; }
-                break;
-            case 2U:   /* look right (twice as far: through the middle to the other side) */
-                l = LF_SCAN_SPEED; r = -LF_SCAN_SPEED; Motors_Set(l, r);
-                if (tp >= 2U * LF_SCAN_SIDE_MS) { scanPhase = 3U; tState = now; }
-                break;
-            case 3U:   /* back to the middle */
-                l = -LF_SCAN_SPEED; r = LF_SCAN_SPEED; Motors_Set(l, r);
-                if (tp >= LF_SCAN_SIDE_MS) {
-                    /* nothing found: dead end */
-                    Motors_Brake();
-                    turnDir = LF_UTURN_DIR; turnArc = false; why = "DEADEND";
-                    if (mode == LFM_LEARN) (void)Course_Add(&s_rec, EV_DEAD, 0U, 'B', (uint32_t)(scanStart - tSeg));
-                    st = ST_TURN; tState = now; spinPhase = 0U;
-#if DEBUG_PRINT
-                    PRINTF("  scan found nothing -> DEADEND\r\n");
-#endif
-                }
-                break;
-            default:   /* 5: found it, settle, then follow */
-                if (tp < LF_SPIN_BRAKE_MS) Motors_Brake(); else Motors_Stop();
-                l = r = 0;
-                if (tp >= LF_SCAN_SETTLE_MS) {
-                    st = ST_RUN; tSeen = now; fresh = true; integ = 0.0f; juncCount = 0;
-                    if (n > 0U) { lastPos = pos; posAvg = (float)pos; }
-                }
-                break;
-            }
-            continue;
-        }
-
-        if (st == ST_TURN && turnArc) {
-            /* junction turn: smooth arc around the inner wheel, handed to the PID as soon as
-               the new line reaches the 2nd sensor on the turn side */
-            if (turnDir < 0) { l = LF_ARC_INNER; r = LF_ARC_OUTER; }
-            else             { l = LF_ARC_OUTER; r = LF_ARC_INNER; }
-            Motors_Set(l, r);
-
-            if ((uint32_t)(now - tState) > LF_TURN_TIMEOUT_MS) {
-                st = ST_IDLE; stop_motors();
-                if (mode == LFM_LEARN) learn_save_partial(now - tSeg);
-#if DEBUG_PRINT
-                PRINTF("STOP (turn found no line)\r\n");
-#endif
-                continue;
-            }
-            if ((uint32_t)(now - tState) < LF_TURN_MIN_MS) continue;
-            if ((bits & ((turnDir < 0) ? catchLeft : catchRight)) != 0U) {
-                st = ST_RUN; tSeen = now; fresh = true; integ = 0.0f; juncCount = 0;
-                lastPos = pos; posAvg = (float)pos;
-                tSeg = now; baseCmd = (float)LF_BASE_SPEED;
-                turnBlankUntil = now + LF_TURN_BLANK_MS;
-#if DEBUG_PRINT
-                PRINTF("  turn done S="); PrintBits(bits); PRINTF("\r\n");
-#endif
             }
             continue;
         }
 
         if (st == ST_TURN) {
-            /* U-turn / lost line: slow and stable spin in place.
-               phase 0: stop completely (no momentum, so it does not pivot on one wheel)
-               phase 1: spin, both wheels opposite, ramping up to LF_SPIN_SPEED,
-                        until the line is under the middle of the bar
-               phase 2: stand still briefly, then follow the line again */
-            uint32_t tp = now - tState;
-            if (spinPhase == 0U) {
-                if (tp < LF_SPIN_BRAKE_MS) Motors_Brake(); else Motors_Stop();
-                l = r = 0;
-                if (tp >= LF_SPIN_STOP_MS) { spinPhase = 1U; tState = now; }
-                continue;
-            }
-            if (spinPhase == 1U) {
-                int32_t sp = LF_SPIN_SPEED;
-                if (tp < LF_SPIN_RAMP_MS)
-                    sp = LF_SPIN_SPEED / 2 + (int32_t)((LF_SPIN_SPEED - LF_SPIN_SPEED / 2) * (int32_t)tp / LF_SPIN_RAMP_MS);
-                if (turnDir < 0) { l = (int16_t)-sp; r = (int16_t)sp; }
-                else             { l = (int16_t)sp;  r = (int16_t)-sp; }
-                Motors_Set(l, r);
-                if (tp > LF_TURN_TIMEOUT_MS) {
-                    st = ST_IDLE; stop_motors();
-                    if (mode == LFM_LEARN) learn_save_partial(now - tSeg);
-#if DEBUG_PRINT
-                    PRINTF("STOP (spin found no line)\r\n");
-#endif
-                    continue;
-                }
-                if (tp >= LF_TURN_MIN_MS && (bits & centerAll) != 0U) {
-                    spinPhase = 2U; tState = now;
-                    Motors_Brake();
-#if DEBUG_PRINT
-                    PRINTF("  spin done S="); PrintBits(bits); PRINTF("\r\n");
-#endif
-                }
-                continue;
-            }
-            /* phase 2: settle */
-            if (tp < LF_SPIN_BRAKE_MS) Motors_Brake(); else Motors_Stop();
+            /* every turn: stop, spin in place toward the side until the line is under the
+               middle of the bar, stop, then follow it forward */
             l = r = 0;
-            if (tp >= LF_SPIN_SETTLE_MS) {
-                st = ST_RUN; tSeen = now; fresh = true; integ = 0.0f; juncCount = 0;
-                tSeg = now; baseCmd = (float)LF_BASE_SPEED;
+            spin_result_t res = spin_step(&spin, bits, now, leftEdge, rightEdge, centerAll);
+            if (res == SPIN_TIMEOUT) {
+                st = ST_IDLE; stop_motors();
+                if (mode == LFM_LEARN) learn_save_partial(now - tSeg);
+#if DEBUG_PRINT
+                PRINTF("STOP (spin found no line)\r\n");
+#endif
+                continue;
+            }
+            if (res == SPIN_DONE) {
+                bool newSeg = true;
+                if (spin.reason == SPIN_FOR_LOST) {
+                    /* how far it had to spin tells what it was */
+                    lost_kind_t k = classify_lost(spin.spinMs, lostBranch);
+                    why = (k == LOST_DRIFT) ? "drift" : (k == LOST_CORNER) ? "CORNER" : "DEADEND";
+                    if (k == LOST_DRIFT) {
+                        newSeg = false;                 /* same segment, nothing to record */
+                    } else if (mode == LFM_LEARN) {
+                        (void)Course_Add(&s_rec, (k == LOST_DEAD) ? EV_DEAD : EV_CORNER, 0U,
+                                         (k == LOST_DEAD) ? 'B' : (spin.dir < 0) ? 'L' : 'R',
+                                         (uint32_t)(tLostAt - tSeg));
+                        note_spin(&s_rec, spin.spinMs);
+                    } else if (k == LOST_CORNER && planIdx < s_plan.count && s_plan.ev[planIdx].type == EV_CORNER) {
+                        planIdx++;
+                    }
+                } else {
+                    if (mode == LFM_LEARN) note_spin(&s_rec, spin.spinMs);
+                    if (spin.reason == SPIN_FOR_JUNCTION && choice == 'L') learn_t90(spin.spinMs);
+                }
+                st = ST_RUN; tSeen = now; pid_reset(&pid); juncCount = 0;
+                if (newSeg) tSeg = now;
+                baseCmd = (float)LF_MIN_SPEED;
                 turnBlankUntil = now + LF_TURN_BLANK_MS;
                 if (n > 0U) { lastPos = pos; posAvg = (float)pos; } else { lastPos = LF_TARGET_POS; posAvg = (float)LF_TARGET_POS; }
+#if DEBUG_PRINT
+                PRINTF("  turn done S="); PrintBits(bits);
+                PRINTF(" spin %u ms%s%s (t90 %u)\r\n", (unsigned)spin.spinMs,
+                       spin.reason == SPIN_FOR_LOST ? " -> " : "", spin.reason == SPIN_FOR_LOST ? why : "",
+                       (unsigned)s_t90);
+#endif
             }
             continue;
         }
@@ -536,28 +627,20 @@ void LineFollow_Run(void)
         if (n > 0U || inGap) tLost = 0U;
 
         if ((n > 0U && n < validCount) || inGap) {
-            if (!inGap) { tSeen = now; lastPos = pos; }
-            /* smoothed position, only from plain line readings (not junction patterns) */
+            /* a branch next to the line (outer sensor + centre): smoothed position, PID and
+               the remembered position use the centre sensors only, so the branch does not
+               pull the car sideways. (The average of branch + line lands in the blind gap:
+               if the line then ended, the car would think it hid there and swerve left.) */
+            bool branch = !inGap && ((bits & (leftEdge | rightOuter)) != 0U) && ((bits & centerAll) != 0U);
             {
                 bool edgeAndCentre = ((bits & (leftEdge | rightEdge)) != 0U) && ((bits & centerAll) != 0U);
                 if (!edgeAndCentre) posAvg += ((float)pos - posAvg) * 0.1f;
             }
-            err = pos - LF_TARGET_POS;      /* aim at the working sensor pair, not the gap */
-            if (fresh) {
-                fresh = false;
-                for (uint8_t i = 0; i < LF_D_WINDOW; i++) errHist[i] = err;
-            }
-            int32_t oldErr = errHist[errIdx];          /* error LF_D_WINDOW loops ago */
-            errHist[errIdx] = err;
-            errIdx = (uint8_t)((errIdx + 1U) % LF_D_WINDOW);
-
-            integ += (float)err * ((float)LF_LOOP_MS / 1000.0f);
-            if (integ >  LF_I_LIMIT) integ =  LF_I_LIMIT;
-            if (integ < -LF_I_LIMIT) integ = -LF_I_LIMIT;
-
-            float corr = LF_KP * (float)err / 1000.0f
-                       + LF_KI * integ / 1000.0f
-                       + LF_KD * (float)(err - oldErr) / (1000.0f * (float)LF_D_WINDOW);
+            int32_t steerPos = pos;
+            if (branch) (void)line_position((uint8_t)(bits & centerAll), &steerPos);
+            if (!inGap) { tSeen = now; lastPos = steerPos; }
+            err = steerPos - LF_TARGET_POS;      /* aim at the working sensor pair, not the gap */
+            float corr = pid_step(&pid, err);
 
             /* replay: sprint the first part of each known segment, then back to learn speed
                before the next turn; changes are ramped so the car does not jerk */
@@ -579,8 +662,8 @@ void LineFollow_Run(void)
             r = clamp16((int32_t)((float)base - corr), -LF_MAX_SPEED, LF_MAX_SPEED);
             Motors_Set(l, r);
         } else if (n == validCount) {
-            /* all black but not yet a junction/finish: keep going straight */
-            l = r = LF_BASE_SPEED;
+            /* all black but not yet a junction/finish: keep going straight, slowly */
+            l = r = (int16_t)baseCmd;
             Motors_Set(l, r);
         } else if (tLost == 0U || (uint32_t)(now - tLost) < LF_LOST_CONFIRM_MS) {
             /* line missing for a moment (noise, a seam, a wobble): keep driving as before
@@ -588,22 +671,27 @@ void LineFollow_Run(void)
             if (tLost == 0U) tLost = now ? now : 1U;
             Motors_Set(l, r);
         } else {
+            uint32_t lostSince = tLost;
             tLost = 0U;
-            /* line lost: at the edge = abrupt curve, spin toward it;
-               near the centre = dead end, U-turn to the left */
-            integ = 0.0f; fresh = true;
-            st = ST_TURN; tState = now; turnArc = false; spinPhase = 0U;
+            pid_reset(&pid);
             if (lastPos >= LF_CORNER_POS || lastPos <= -LF_CORNER_POS) {
-                turnDir = (lastPos < 0) ? -1 : 1; why = "CURVE";
-                if (mode == LFM_LEARN) (void)Course_Add(&s_rec, EV_CORNER, 0U, (turnDir < 0) ? 'L' : 'R', (uint32_t)(now - tSeg));
+                /* lost at the edge = abrupt curve: spin toward it until it is centred */
+                int32_t dir = (lastPos < 0) ? -1 : 1;
+                why = "CURVE";
+                st = ST_TURN; spin_start(&spin, dir, now, SPIN_FOR_CURVE);
+                if (mode == LFM_LEARN) (void)Course_Add(&s_rec, EV_CORNER, 0U, (dir < 0) ? 'L' : 'R', (uint32_t)(now - tSeg));
                 else if (planIdx < s_plan.count && s_plan.ev[planIdx].type == EV_CORNER) planIdx++;
             } else {
-                /* lost near the middle: not sure yet if it is a dead end -> look around */
-                st = ST_SCAN; tState = now; scanPhase = 0U; scanStart = now;
-#if DEBUG_PRINT
-                PRINTF("LOST lastPos=%d -> SCAN\r\n", (int)lastPos);
-#endif
-                continue;
+                /* the line ended under the bar: a dead end, or a corner the junction check
+                   missed. Spin LEFT until a line is found (only one way, no looking back and
+                   forth); right only if a right branch, and no left one, showed just before */
+                bool leftRecent  = tLeftSeen  != 0U && (uint32_t)(now - tLeftSeen)  < LF_EDGE_MEMORY_MS;
+                bool rightRecent = tRightSeen != 0U && (uint32_t)(now - tRightSeen) < LF_EDGE_MEMORY_MS;
+                int32_t dir = (rightRecent && !leftRecent) ? 1 : -1;
+                lostBranch = (dir < 0) ? leftRecent : rightRecent;
+                tLostAt = lostSince;
+                why = (dir < 0) ? "SPIN LEFT" : "SPIN RIGHT";
+                st = ST_TURN; spin_start(&spin, dir, now, SPIN_FOR_LOST);
             }
 #if DEBUG_PRINT
             PRINTF("LOST lastPos=%d -> %s\r\n", (int)lastPos, why);

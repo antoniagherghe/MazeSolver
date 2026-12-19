@@ -1,6 +1,6 @@
 # Context handoff: NXP Cup line follower (FRDM-MCXN947)
 
-Last updated: 2026-12-19, 21:20 (Europe/Bucharest). See also `AGENTS.md` (how to work on
+Last updated: 2026-12-19, 22:30 (Europe/Bucharest). See also `AGENTS.md` (how to work on
 this repo) and `README.md` (modes, pins, files).
 
 ## 1. Goal
@@ -38,22 +38,39 @@ owner wants slow, steady and controlled first.
 
 ## 3. Firmware state (`APP_MODE_LINEFOLLOW`, `include/Config.h`)
 - PID on the line position (P 11, I 2 with clamp, D 50 averaged over 20 ms), aim 1000.
-- Very slow, steady settings: straights 18 %, creep across junctions 16 % for 180 ms, 90-degree
-  turns as an arc (inner wheel 0, outer 26 %) handed to the PID when the new line reaches the
-  2nd sensor on that side; U-turn = stop, slow spin right (13 %), stop with the line under
-  the middle, settle.
+- Very slow, steady settings: straights 18 % (soft start from 14 % after every stop), creep
+  across junctions 16 % for 180 ms, steered by the PID on sensors 4-5 only. While a branch
+  shows next to the line the PID also steers on the centre sensors only.
+- **Turns have no fixed angle** (owner's request, feat/spin-turns): every turn (junction left/
+  right, corner, dead end, line lost at the edge) = stop, spin in place toward that side
+  (12 %, left x `LF_SPIN_LEFT_GAIN` 1.3 because spin left ran slower on the mat; every spin
+  starts with a 30 % / 80 ms kick) until the line is under sensors 4-5, stop, settle, follow
+  it forward. The spin must first leave the line it stands on (centre white for
+  `LF_TURN_LEAVE_MS`, 40 ms) and slows to `LF_SPIN_SLOW_SPEED` (11 %) once the new line shows
+  on the leading side of the bar. U-turns spin LEFT (`LF_UTURN_DIR -1`, owner: "only rotate
+  to the left 180"). The old arc turn is gone.
 - Junctions (left priority): branch = any of sensors 0-1 (left) or sensor 7 (right) while the
   centre sees the line, the smoothed line position was centred, confirmed 16 ms, and not
-  within `LF_TURN_BLANK_MS` (500 ms) after a turn. Creep, note exits, then L > S > R > U-turn.
+  within `LF_TURN_BLANK_MS` (250 ms, was 500) after a turn. Branches seen during the 16 ms
+  confirmation count too (a skewed junction can show its left branch only then). Creep, note
+  exits, then L > S > R > U-turn.
 - Line missing: ignored for 80 ms (noise). Lost at the edge -> spin toward it. Lost near the
-  middle -> **scan** (stop, look left 0.35 s, right 0.7 s, back) -> line found: continue;
-  nothing: dead end -> U-turn.
-- Finish: all sensors black for 80 ms -> stop.
+  middle (line ended under the bar) -> **spin LEFT until a line is found** (no more look
+  left / right scan; right only if a right branch and no left one showed in the last
+  400 ms). The spin time, in units of the learned 90-degree left time (`LF_SPIN_90_MS` 1000
+  until the first junction left turn), says what it was: < 0.35 drift (nothing recorded),
+  < 1.5 corner, else dead end. A left branch seen just before = corner.
+- Finish: all sensors black for 80 ms, only while following / creeping (a lifted car reads
+  all black too: not during spins).
 - **Course memory**: SW2 = try 1 (learn), SW3 = try 2 (replay). Try 1 records every junction
   (exits seen, turn taken), corner, dead end and the driving time between them; at the finish
   it removes dead ends (x+180+y rule, `Course_Simplify`) and saves the **raw recording and the
   plan to flash** (2nd-to-last 8 KB sector, ROM flash API `drivers/fsl_flash.*` from the SDK).
-  Also saved when try 1 is stopped by a button or gives up (raw only, EV_STOP at the end).
+  Format v2: slot 0 = plan, slots 1-7 = the **last 7 runs** (run number `seq`), each event
+  with the spin time of its turn (`spinMs`). Also saved when try 1 is stopped by a button or
+  gives up (raw only, EV_STOP at the end; the plan is kept).
+  **Read it over USB, no debug session:** `python3 tools/course_read.py -o file.txt` (LinkServer
+  flash dump), then `tools/course_map.py`. Press SW2 to stop a run before lifting the car.
   Try 2 makes the same moves but takes the plan's choice at each junction; sprinting
   (`LF_FAST_SPEED`) and driving straight through known junctions
   (`LF_REPLAY_STRAIGHT_THROUGH`) exist but are OFF for now.
@@ -74,14 +91,32 @@ owner wants slow, steady and controlled first.
   96 ms after real left turns (bar crossing the line at an angle sees all black) added extra
   left turns. Fixed in 8cea844 (`LF_TURN_BLANK_MS`, all-black needs a centred line) -
   **NOT yet tested on the mat, NOT yet flashed.**
+- 2026-12-19 ~22:15, feat/spin-turns + kick: spin left still slower than right; at dead ends
+  it looked left, then turned all the way right (the old scan + U-turn right); missed a left
+  (probably a corner hidden by the 500 ms after-turn blank, then the short scan look-left
+  never reached it). The flash held only the last run, 2 events: J L (LS) after 652 ms, then a
+  "finish" 2.5 s later, most likely the car being lifted (`tools/course_try1_2026-12-19b.txt`).
+  Fixed in feat/spin-turns: left-only lost-line spin, 250 ms blank, branch memory, left spin
+  gain, finish only while driving, 7-run history.
+- 2026-12-19, try 1 with 16d8a39: **worked really well** (owner), reached the finish.
+  `tools/course_try1_2026-12-19c.txt` (+ raw sector `.bin`): 25 events, 4 dead ends (left
+  spin 1018-1060 ms each), plan 17 events. Spin times: left 90 deg 464-560 ms, right 90 deg
+  296-374 ms (left still ~1.45x slower). One junction left turn took only 80 ms (E 8, right
+  after a dead end): the spin caught the straight line, so the car really went straight.
 
 ## 5. Next steps
-1. Flash 8cea844+, run try 1 again, read the recording, draw the map, compare with the mat.
-2. If try 1 is clean: try 2 (SW3). Then tune `LF_INCH_MS` (arc starts too early / late),
-   `LF_SCAN_SIDE_MS`, spin speed (13 may stall).
+1. Flash feat/spin-turns, run try 1, read the recording, draw the map, compare with the mat.
+   Mat 2026-12-19: spin left stalled and pivoted around the left wheel (weak backward) with
+   the old half-speed start -> every spin now starts with a kick (`LF_SPIN_KICK_SPEED` 30 %
+   for `LF_SPIN_KICK_MS` 80 ms), NOT yet tested on the mat.
+   After the next run: `python3 tools/course_read.py`. Compare the spin times (last column)
+   of left and right junction turns -> tune `LF_SPIN_LEFT_GAIN`; set `LF_SPIN_90_MS` to the
+   real left 90-degree time; check dead ends are 'D' and corners 'C'.
+   Turn short of / past 90 degrees -> tune `LF_INCH_MS` (see Config.h).
+2. If try 1 is clean: try 2 (SW3).
 3. Later: raise speeds, enable `LF_FAST_SPEED` sprint and `LF_REPLAY_STRAIGHT_THROUGH`.
 4. Maybe: a run recorder (sensor bits + decisions in RAM, saved to flash) for detailed
-   post-run analysis.
+   post-run analysis (the old branch fix/junction-turns has one, `run_log.c` + `runlog.py`).
 
 ## 6. Open questions
 - Exact course rules (can try 1 continue after the finish?).
