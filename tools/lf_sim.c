@@ -8,7 +8,8 @@
  *   cc -O2 -DDEBUG_PRINT=1 -Iinclude -Itools/sim tools/lf_sim.c source/line_follow.c -lm -o lf_sim
  * Run:  ./lf_sim            all tracks, 200 random cars each, creep within +-30 %
  *       ./lf_sim 0.5        same with the creep within +-50 % (badly calibrated)
- *       ./lf_sim <track> <seed>   one run with the trace
+ *       ./lf_sim 0.3 0.1    creep +-30 %, wheels up to 10 % mismatched (car pulls to one side)
+ *       ./lf_sim <track> <seed> <bias>   one run with the trace
  */
 #include "board_io.h"
 #include "Config.h"
@@ -72,11 +73,14 @@ static struct {
     double x, y, th, vl, vr;        /* mm, rad, mm/s */
     double cl, cr; int mode;        /* command (mm/s), 0 drive 1 coast 2 brake */
     double pitch, barAhead, track, mmPerPct, flicker;
+    double bias;                    /* +: left wheel stronger than the right one (drifts right) */
     double t;                       /* s */
     double tStill;
 } car;
 static int verbose;
 static double calErr = 0.3;      /* creep calibration error, fraction of the bar distance */
+static double motorBias = 0.0;   /* max wheel mismatch, fraction */
+static int lostCount;            /* line lost while running, all runs */
 static jmp_buf done;
 static int result;                  /* 1 = finished, 0 = fail */
 static const char *failWhy;
@@ -157,7 +161,7 @@ uint8_t Sensors_ReadLine(void)
     }
     return v & Sensors_ValidMask();
 }
-void Motors_Set(int16_t l, int16_t r) { car.cl = l * car.mmPerPct; car.cr = r * car.mmPerPct; car.mode = (l || r) ? 0 : 1; }
+void Motors_Set(int16_t l, int16_t r) { car.cl = l * car.mmPerPct * (1 + car.bias); car.cr = r * car.mmPerPct * (1 - car.bias); car.mode = (l || r) ? 0 : 1; }
 void Motors_Stop(void) { car.cl = car.cr = 0; car.mode = 1; }
 void Motors_Brake(void) { car.cl = car.cr = 0; car.mode = 2; }
 void PrintBits(uint8_t v) { if (verbose) for (int i = 0; i < 8; i++) putchar((v >> i) & 1 ? '1' : '0'); }
@@ -165,6 +169,7 @@ void PrintBits(uint8_t v) { if (verbose) for (int i = 0; i < 8; i++) putchar((v 
 static int lineStart = 1;
 int sim_printf(const char *fmt, ...)
 {
+    if (strncmp(fmt, "LOST", 4) == 0) lostCount++;
     if (!verbose) return 0;
     if (lineStart) printf("[%6.3fs x=%5.0f y=%5.0f th=%4.0f] ", car.t, car.x, car.y, car.th * 180 / M_PI);
     va_list ap; va_start(ap, fmt); int n = vprintf(fmt, ap); va_end(ap);
@@ -187,6 +192,7 @@ static int run(int t, unsigned seed)
     double creepS = LF_INCH_MS / 1000.0 + 0.06 + 0.03;   /* creep + motor lag + braking */
     car.mmPerPct = car.barAhead * (1.0 + (rnd() - 0.5) * 2 * calErr) / (LF_INCH_SPEED * creepS);
     car.flicker  = 0.002;
+    car.bias     = (rnd() - 0.5) * 2 * motorBias;
     car.x = (rnd() - 0.5) * 6; car.y = 0;
     car.th = M_PI / 2 + (rnd() - 0.5) * 0.08;
     car.mode = 1;
@@ -201,8 +207,9 @@ static int run(int t, unsigned seed)
 
 int main(int argc, char **argv)
 {
-    if (argc == 2) calErr = atof(argv[1]);
-    if (argc >= 3) { verbose = 1; return run(atoi(argv[1]), (unsigned)atoi(argv[2])) ? 0 : 1; }
+    if (argc == 2 || argc == 3) calErr = atof(argv[1]);
+    if (argc == 3) motorBias = atof(argv[2]);
+    if (argc >= 4) { verbose = 1; calErr = 0.3; motorBias = atof(argv[3]); return run(atoi(argv[1]), (unsigned)atoi(argv[2])) ? 0 : 1; }
     int total = 0, ok = 0;
     for (int t = 0; t < NTRACKS; t++) {
         int good = 0;
@@ -210,6 +217,6 @@ int main(int argc, char **argv)
         printf("== %-10s %3d/200\n", TRACKS[t].name, good);
         ok += good; total += 200;
     }
-    printf("== total %d/%d\n", ok, total);
+    printf("== total %d/%d  (line lost %d times)\n", ok, total, lostCount);
     return ok == total ? 0 : 1;
 }

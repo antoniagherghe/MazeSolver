@@ -69,10 +69,13 @@
 #define LF_I_LIMIT            3000.0f /* clamp of the integral (error x seconds), anti-windup */
 #define LF_KD                 50.0f /* % per 1000 units of error change per loop (averaged) */
 #define LF_D_WINDOW           10    /* D is measured over this many loops (20 ms): smooth steps */
-/* Where the PID keeps the line. 0 = bar centre. S14/S15 are ignored, so positions 2-3
-   (just left of centre) are blind: at 0 the line flickers in and out of that gap.
-   500 = on sensor 4, where it stays visible.                                        */
-#define LF_TARGET_POS         500
+/* Where the PID keeps the line. 0 = bar centre (between sensors 3 and 4).
+   S14/S15 are dead, so positions 2-3 (just LEFT of centre) are blind. A line moving
+   left (car drifting right) vanishes there.
+   750 = the edge between "sensor 4 only" (+500) and "sensors 4+5" (+1000): the error is
+   never zero on either side, and the line stays about 1 cm away from the blind spot.
+   (500 left a 1 cm dead zone toward the blind side: the car drifted right.)          */
+#define LF_TARGET_POS         750
 /* Slow down when the line is off target. At |error| = 3500 the base speed drops by
    LF_CURVE_SLOW, never below LF_MIN_SPEED. */
 #define LF_CURVE_SLOW         14    /* % */
@@ -114,11 +117,13 @@
    - else dead end = U-turn to the left. */
 #define LF_EDGE_MEMORY_MS     150
 #define LF_CORNER_POS         2500
-/* Ignored sensors leave a gap; the line may hide in it for at most this long. */
+/* Ignored sensors leave a gap. A line that vanishes from a sensor next to the gap
+   (1 or 4) is taken to be inside it, for at most this long. */
 #define LF_GAP_MS             150
 
 /* Finish: the end of the track is a big black rectangle. All sensors black for
-   this long = finish, the car stops. A crossing line passes much faster. [CALIBRATE] */
+   this long = finish, the car stops. A crossing line passes much faster.
+   If the car stops on a + crossing -> raise. If it drives out of the rectangle -> lower. [CALIBRATE] */
 #define LF_FINISH_MS          80
 #define LF_START_DELAY_MS     1000  /* after pressing SW2 */
 #define LF_TELEMETRY_MS       200   /* print period when DEBUG_PRINT */

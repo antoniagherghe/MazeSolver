@@ -45,7 +45,8 @@ typedef struct {
     uint8_t left, right, centre, wide;
     uint8_t target;             /* the sensor the PID keeps the line on: a turn stops there */
     bool hasGap;
-    int32_t gapCenter, gapReach;
+    int32_t gapCenter;          /* position reported while the line hides in the gap */
+    uint8_t gapEdge;            /* the used sensors right next to the gap */
 } lf_masks_t;
 
 typedef struct {
@@ -58,6 +59,7 @@ typedef struct {
     uint32_t tAllBlack;
     bool allBlack;
     int32_t lastPos;
+    uint8_t lastBits;           /* last non-empty reading while running */
     float posAvg;               /* smoothed line position (~20 ms), for junction checks */
     float integ;
     bool fresh;                 /* first sample after (re)acquiring: no D kick */
@@ -99,8 +101,8 @@ static uint8_t line_position(uint8_t bits, int32_t *pos)
     return n;
 }
 
-/* centre of the ignored sensors and how far a sensor next to it can be (both in pos units) */
-static bool gap_info(uint8_t valid, int32_t *center, int32_t *reach)
+/* centre of the ignored sensors (pos units) and the sensors right next to them */
+static bool gap_info(uint8_t valid, int32_t *center, uint8_t *edge)
 {
     int32_t sum = 0, lo = 99, hi = -1;
     uint8_t n = 0;
@@ -113,7 +115,7 @@ static bool gap_info(uint8_t valid, int32_t *center, int32_t *reach)
     }
     if (n == 0U || lo == 0 || hi == 7) return false;   /* no gap, or the gap is at an edge */
     *center = sum / n;
-    *reach  = (hi - lo + 2) * 500 + 100;               /* half the gap plus one neighbour */
+    *edge   = (uint8_t)(((1U << (lo - 1)) | (1U << (hi + 1))) & valid);
     return true;
 }
 
@@ -129,8 +131,8 @@ static lf_masks_t make_masks(void)
     m.wide   = (uint8_t)(MIDDLE_WIDE & m.valid);
     m.target = (uint8_t)((1U << ((LF_TARGET_POS + 4000) / 1000)) & m.valid);
     if (m.target == 0U) m.target = m.centre;
-    m.gapCenter = 0; m.gapReach = 0;
-    m.hasGap = gap_info(m.valid, &m.gapCenter, &m.gapReach);
+    m.gapCenter = 0; m.gapEdge = 0;
+    m.hasGap = gap_info(m.valid, &m.gapCenter, &m.gapEdge);
     return m;
 }
 
@@ -158,8 +160,11 @@ static void halt(lf_t *lf, lf_state_t st, const char *why)
 
 /* ---------------------------------------------------------------- entering states */
 
-static void start_run(lf_t *lf, uint32_t now, uint8_t n, int32_t pos)
+/* bits = current reading. With no line in view the line is assumed hidden in the gap
+   (it was under the bar a moment ago: at the start, or at the end of a turn). */
+static void start_run(lf_t *lf, const lf_masks_t *m, uint32_t now, uint8_t bits, uint8_t n, int32_t pos)
 {
+    lf->lastBits = n ? bits : m->gapEdge;
     lf->st = ST_RUN;
     lf->tSeen = now;
     lf->tBlankEnd = now + LF_JUNC_BLANK_MS;
@@ -167,7 +172,7 @@ static void start_run(lf_t *lf, uint32_t now, uint8_t n, int32_t pos)
     lf->integ = 0.0f;
     lf->fresh = true;
     lf->juncCount = 0;
-    lf->lastPos = n ? pos : LF_TARGET_POS;
+    lf->lastPos = n ? pos : m->gapCenter;
     lf->posAvg = (float)lf->lastPos;
 }
 
@@ -279,15 +284,17 @@ static void step_run(lf_t *lf, const lf_masks_t *m, uint8_t bits, uint8_t n, int
 
     /* line inside the gap of ignored sensors: it was just next to it */
     bool inGap = false;
-    if (n == 0U && m->hasGap && (uint32_t)(now - lf->tSeen) < LF_GAP_MS
-        && abs32(lf->lastPos - m->gapCenter) <= m->gapReach) {
+    /* line inside the gap of ignored sensors: it vanished from a sensor next to the gap,
+       not from the outermost ones (then it left the bar) */
+    bool fromGapEdge = (lf->lastBits & m->gapEdge) != 0U && (lf->lastBits & 0x81U) == 0U;
+    if (n == 0U && m->hasGap && fromGapEdge && (uint32_t)(now - lf->tSeen) < LF_GAP_MS) {
         pos = m->gapCenter; inGap = true;
     }
 
     if (n == 0U && !inGap) { line_lost(lf, now); return; }
     if (n == m->count)     { drive(lf, LF_BASE_SPEED, LF_BASE_SPEED); return; }  /* all black: straight on */
 
-    if (!inGap) lf->tSeen = now;
+    if (!inGap) { lf->tSeen = now; lf->lastBits = bits; }
     if (edges != 0U && is_centred(lf)) {
         /* a branch passing under the bar: steer only by the middle sensors */
         int32_t mid = 0;
@@ -301,14 +308,14 @@ static void step_run(lf_t *lf, const lf_masks_t *m, uint8_t bits, uint8_t n, int
 
 /* ---------------------------------------------------------------- ST_JUNCTION */
 
-static void decide_junction(lf_t *lf, uint8_t n, int32_t pos, uint32_t now)
+static void decide_junction(lf_t *lf, const lf_masks_t *m, uint8_t bits, uint8_t n, int32_t pos, uint32_t now)
 {
 #if DEBUG_PRINT
     PRINTF("  L=%d S=%d R=%d", lf->seenLeft, lf->seenStraight, lf->seenRight);
 #endif
     if (lf->seenLeft)          start_spin(lf, now, -1, "LEFT");
     else if (lf->seenStraight) {
-        start_run(lf, now, n, pos);
+        start_run(lf, m, now, bits, n, pos);
 #if DEBUG_PRINT
         PRINTF("  -> STRAIGHT\r\n");
 #endif
@@ -341,7 +348,7 @@ static void step_junction(lf_t *lf, const lf_masks_t *m, uint8_t bits, uint8_t n
     uint32_t t = now - lf->tState;
     bool offCrossLine = lf->clearCount >= LF_STRAIGHT_CONFIRM;
     if (t < LF_INCH_MS || (!offCrossLine && t < LF_INCH_MAX_MS)) return;
-    decide_junction(lf, n, pos, now);
+    decide_junction(lf, m, bits, n, pos, now);
 }
 
 /* ---------------------------------------------------------------- ST_SPIN */
@@ -397,7 +404,7 @@ static void step_spin(lf_t *lf, const lf_masks_t *m, uint8_t bits, uint8_t n, in
         break;
     default: /* SPIN_SETTLE */
         stand_still(lf, tp);
-        if (tp >= LF_SPIN_SETTLE_MS) start_run(lf, now, n, pos);
+        if (tp >= LF_SPIN_SETTLE_MS) start_run(lf, m, now, bits, n, pos);
         break;
     }
 }
@@ -472,7 +479,7 @@ void LineFollow_Run(void)
         update_led(&lf, now, &tLed);
 
         if (lf.st == ST_ARMING && (uint32_t)(now - lf.tState) >= LF_START_DELAY_MS) {
-            start_run(&lf, now, 0U, 0);
+            start_run(&lf, &m, now, 0U, 0U, 0);
             lf.allBlack = false;
 #if DEBUG_PRINT
             PRINTF("GO\r\n");
