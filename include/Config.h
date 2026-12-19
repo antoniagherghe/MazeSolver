@@ -10,7 +10,7 @@
 #define APP_MODE_CALIB        4   /* guided sensor calibration, black line on white */
 #define APP_MODE_SPINTEST     5   /* spin / U-turn tests, SW2 = next test, SW3 = repeat */
 
-#define APP_MODE              APP_MODE_SPINTEST
+#define APP_MODE              APP_MODE_LINEFOLLOW
 
 /* Debug prints go through semihosting (IDE Console, only while
    debugging). They are slow, keep them rare. 0 = off. */
@@ -54,8 +54,8 @@
 /* Each motor is weaker in one direction (fast decay: left wheel backward, right wheel
    forward). That direction gets this much more PWM. Spin test: tests 1-2 must drive
    straight; if the car curves right when driving forward, raise it; curves left, lower it.
-   [CALIBRATE] 1.4 estimated from the first spin test. */
-#define MOTOR_WEAK_GAIN       1.4f
+   [CALIBRATE] 1.4 drifted ~15 deg in 2 s (weak wheel still slower) -> 1.5. */
+#define MOTOR_WEAK_GAIN       1.5f
 
 /* ==========================================================
    HW TEST
@@ -98,6 +98,7 @@
 #define LF_SPIN_BRAKE_MS      80    /* brake this long, then coast ... */
 #define LF_SPIN_STOP_MS       300   /* ... until the car has fully stopped */
 #define LF_SPIN_SPEED         15    /* % per wheel (one forward, one back); slow = stable */
+#define LF_UTURN_DIR          1     /* U-turn direction: 1 = right (best in the spin test), -1 = left */
 #define LF_SPIN_RAMP_MS       200   /* start at half speed, reach LF_SPIN_SPEED after this */
 #define LF_SPIN_SETTLE_MS     200   /* stand still on the line before following again */
 #define LF_TURN_MIN_MS        80    /* turn at least this long before looking for the new line */

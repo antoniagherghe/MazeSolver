@@ -14,7 +14,7 @@
  *    line is under the middle of the bar, pause, then go on.
  *  - Finish: all sensors black for LF_FINISH_MS (also while creeping) -> stop, LED on.
  *  - Line lost while running: lost at the edge = abrupt curve, spin toward it;
- *    lost near the centre = dead end, U-turn (slow spin left until the line is found).
+ *    lost near the centre = dead end, U-turn (slow spin, LF_UTURN_DIR, until the line is found).
  *  - Ignored sensors (SENSOR_IGNORE_RAW) leave a gap: if the line vanishes right after it was
  *    seen next to the gap it is assumed to be inside it, but only for LF_GAP_MS.
  *  - While idle (DEBUG_PRINT) the sensors and position are printed when they change.
@@ -223,7 +223,7 @@ void LineFollow_Run(void)
                 if (seenLeft)       { turnDir = -1; turnArc = true;  why = "LEFT"; }
                 else if (straight)  { turnDir = 0;                     why = "STRAIGHT"; }
                 else if (seenRight) { turnDir = 1;  turnArc = true;  why = "RIGHT"; }
-                else                { turnDir = -1; turnArc = false; why = "UTURN"; }
+                else                { turnDir = LF_UTURN_DIR; turnArc = false; why = "UTURN"; }
 #if DEBUG_PRINT
                 PRINTF("  -> %s (L=%d R=%d straight=%d)\r\n", why, seenLeft, seenRight, straight);
 #endif
@@ -360,7 +360,7 @@ void LineFollow_Run(void)
             if (lastPos >= LF_CORNER_POS || lastPos <= -LF_CORNER_POS) {
                 turnDir = (lastPos < 0) ? -1 : 1; why = "CURVE";
             } else {
-                turnDir = -1; why = "DEADEND";
+                turnDir = LF_UTURN_DIR; why = "DEADEND";
             }
 #if DEBUG_PRINT
             PRINTF("LOST lastPos=%d -> %s\r\n", (int)lastPos, why);
