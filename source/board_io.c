@@ -114,12 +114,22 @@ uint8_t Sensors_ReadLine(void)
 #if !SENSOR_LINE_IS_HIGH
     v = (uint8_t)~v;
 #endif
+    v &= (uint8_t)~(SENSOR_IGNORE_RAW);
 #if SENSOR_REVERSE_ORDER
     v = reverse8(v);
 #else
     (void)reverse8;
 #endif
     return v;
+}
+
+uint8_t Sensors_ValidMask(void)
+{
+    uint8_t m = (uint8_t)~(SENSOR_IGNORE_RAW);
+#if SENSOR_REVERSE_ORDER
+    m = reverse8(m);
+#endif
+    return m;
 }
 
 void PrintBits(uint8_t v)

@@ -2,6 +2,10 @@
  *  - Press SW2 to start (LED blinks fast during the start delay), press again to stop.
  *  - Line position: average of active sensors, -3500 (left) .. +3500 (right).
  *  - Line lost: pivot toward the side it was last seen; stop after LF_LOST_TIMEOUT_MS.
+ *  - Ignored sensors (SENSOR_IGNORE_RAW) leave a gap: if the line vanishes right after it was
+ *    seen next to the gap, it is assumed to be inside the gap.
+ *  - While idle, prints the sensors and the line position (negative = left) when they change,
+ *    so the left/right order can be checked before driving.
  */
 #include "line_follow.h"
 #include "board_io.h"
@@ -32,16 +36,45 @@ static uint8_t line_position(uint8_t bits, int32_t *pos)
     return n;
 }
 
+/* centre of the ignored sensors and how far a sensor next to it can be (both in pos units) */
+static bool gap_info(int32_t *center, int32_t *reach)
+{
+    uint8_t valid = Sensors_ValidMask();
+    int32_t sum = 0, lo = 99, hi = -1;
+    uint8_t n = 0;
+    for (int32_t i = 0; i < 8; i++) {
+        if ((valid & (1U << i)) == 0U) {
+            sum += i * 1000 - 3500; n++;
+            if (i < lo) lo = i;
+            if (i > hi) hi = i;
+        }
+    }
+    if (n == 0U || lo == 0 || hi == 7) return false;   /* no gap, or the gap is at an edge */
+    *center = sum / n;
+    *reach  = (hi - lo + 2) * 500 + 100;               /* half the gap plus one neighbour */
+    return true;
+}
+
 void LineFollow_Run(void)
 {
     lf_state_t st = ST_IDLE;
     uint32_t tLoop = 0, tState = 0, tSeen = 0, tPrint = 0, tLed = 0;
     int32_t err = 0, prevErr = 0, lastSide = 0;
     int16_t l = 0, r = 0;
+    int32_t lastPos = 0;
+    uint8_t validCount = 0, validMask = Sensors_ValidMask();
+    for (uint8_t i = 0; i < 8U; i++) if (validMask & (1U << i)) validCount++;
+    int32_t gapCenter = 0, gapReach = 0;
+    bool hasGap = gap_info(&gapCenter, &gapReach);
+    uint8_t idleLast = 0xA5U;
+    uint32_t tIdle = 0;
 
     Motors_Stop();
 #if DEBUG_PRINT
     PRINTF("\r\n=== LINE FOLLOW ===\r\nPress SW2 to start / stop.\r\n");
+    PRINTF("Sensors used: "); PrintBits(validMask);
+    PRINTF("  (gap %s, centre %d)\r\n", hasGap ? "yes" : "no", (int)gapCenter);
+    PRINTF("Check: tape under the car's LEFT side must give a NEGATIVE pos.\r\n");
 #endif
 
     while (1) {
@@ -77,17 +110,41 @@ void LineFollow_Run(void)
         if ((uint32_t)(now - tLoop) < LF_LOOP_MS) continue;
         tLoop = now;
 
-        if (st != ST_RUN && st != ST_LOST) continue;
+        if (st != ST_RUN && st != ST_LOST) {
+#if DEBUG_PRINT
+            if (st == ST_IDLE && (uint32_t)(now - tIdle) >= 300U) {
+                uint8_t b = Sensors_ReadLine();
+                if (b != idleLast) {
+                    int32_t p = 0;
+                    idleLast = b;
+                    PRINTF("idle S="); PrintBits(b);
+                    if (line_position(b, &p)) PRINTF(" pos=%5d %s\r\n", (int)p, p < 0 ? "LEFT" : p > 0 ? "RIGHT" : "CENTRE");
+                    else PRINTF(" no line\r\n");
+                }
+                tIdle = now;
+            }
+#endif
+            continue;
+        }
 
         uint8_t bits = Sensors_ReadLine();
         int32_t pos = 0;
         uint8_t n = line_position(bits, &pos);
 
-        if (n > 0U && n < 8U) {
+        /* line inside the gap of ignored sensors: it was just next to it */
+        bool inGap = false;
+        if (n == 0U && hasGap && (uint32_t)(now - tSeen) < LF_LOST_TIMEOUT_MS) {
+            int32_t d = lastPos - gapCenter;
+            if (d < 0) d = -d;
+            if (d <= gapReach) { pos = gapCenter; inGap = true; }
+        }
+
+        if ((n > 0U && n < validCount) || inGap) {
             /* normal tracking */
             st = ST_RUN;
-            tSeen = now;
+            if (!inGap) tSeen = now;
             err = pos;
+            if (!inGap) lastPos = pos;
             if (err < -500) lastSide = -1; else if (err > 500) lastSide = 1;
 
             float corr = LF_KP * (float)err / 1000.0f
@@ -98,7 +155,7 @@ void LineFollow_Run(void)
             l = clamp16((int32_t)(LF_BASE_SPEED + corr), -LF_MAX_SPEED, LF_MAX_SPEED);
             r = clamp16((int32_t)(LF_BASE_SPEED - corr), -LF_MAX_SPEED, LF_MAX_SPEED);
             Motors_Set(l, r);
-        } else if (n == 8U) {
+        } else if (n == validCount) {
             /* all sensors on: crossing / start-finish marker -> go straight */
             tSeen = now;
             l = r = LF_BASE_SPEED;
@@ -122,7 +179,7 @@ void LineFollow_Run(void)
         if ((uint32_t)(now - tPrint) >= LF_TELEMETRY_MS) {
             tPrint = now;
             PRINTF("S="); PrintBits(bits);
-            PRINTF(" pos=%5d L=%4d R=%4d %s\r\n", (int)pos, l, r, st == ST_LOST ? "LOST" : "");
+            PRINTF(" pos=%5d L=%4d R=%4d %s\r\n", (int)pos, l, r, st == ST_LOST ? "LOST" : inGap ? "GAP" : "");
         }
 #else
         (void)tPrint;

@@ -112,7 +112,7 @@ static ev_t inspect_junction(uint8_t *relExits)
         tLoop = now;
         uint8_t b = Sensors_ReadLine();
         seen |= b;
-        if (b == 0xFFU) {
+        if (b == Sensors_ValidMask()) {
             if (tBlack == 0U) tBlack = now;
             if (now - tBlack >= MZ_GOAL_MS) { Motors_Brake(); return EV_GOAL; }
         } else {

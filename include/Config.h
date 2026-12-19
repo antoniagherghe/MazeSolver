@@ -9,7 +9,7 @@
 #define APP_MODE_MAZE         3   /* SW2 = try 1 (learn), SW3 = try 2 (fast) */
 #define APP_MODE_CALIB        4   /* guided sensor calibration, black line on white */
 
-#define APP_MODE              APP_MODE_CALIB
+#define APP_MODE              APP_MODE_LINEFOLLOW
 
 /* Debug prints go through semihosting (IDE Console, only while
    debugging). They are slow, keep them rare. 0 = off. */
@@ -29,6 +29,11 @@
 /* Sensor index 0 should be the LEFT-most sensor (looking in the
    driving direction). If index 0 is on the right, set this to 1. */
 #define SENSOR_REVERSE_ORDER  0
+
+/* Sensors to ignore (bit i = raw sensor S<row>i, before SENSOR_REVERSE_ORDER).
+   They always read "no line". S14 and S15 read black on white at every RV1
+   setting where the others work, so they are ignored: 0x30. */
+#define SENSOR_IGNORE_RAW     0x30U
 
 /* ==========================================================
    MOTORS (fill these in after the HW test)
