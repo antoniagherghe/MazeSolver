@@ -155,6 +155,21 @@ If there's no point B -> bar too high / IR LEDs unpowered.
   the worst white and worst black reading of its row.
 - Compile-checked with clang (thumbv8m, project headers); not yet run on hardware.
 
+## 8c. Shield schematic (Rev B, upstream schematics/NXPCup_FRDM-MCXN947_Shield_RevB.pdf), verified visually
+- J7 (2x5): pin1 GND, pin10 5V_Board, pins 2..9 = I00,I01,I02,I03,I04,I05,I06,I07 (pin2=I00, pin3=I01 ...).
+- J8 (2x5): same layout with I10..I17.
+- Each Ixx = one analog sensor signal from the bar. The bar's IR emitters are fed from 5V_Board
+  (battery -> MP1584), so no battery = no IR.
+- Comparators: Ixx -> LM339 "+" input, threshold -> "-" input, open-collector output with 10k
+  pull-up to +3V3 -> Sxx. Output HIGH when sensor voltage > threshold.
+  U4/U5: I00..I07 -> S00..S07, threshold Comp_Ref2 = **RV2**.
+  U6/U7: I10..I17 -> S10..S17, threshold Comp_Ref = **RV1**.
+  RV1/RV2 are 10k pots between 5V_Board and GND (threshold 0..5 V).
+- Upstream code reads S10..S17 (raw_S10()..raw_S17(), left to right), so the bar belongs on **J8**,
+  tuned with **RV1**. Our SENSOR_ROW 1 matches.
+- Multimeter points for J8 sensors: U6 pins 5,7,11,9 = I10..I13, U7 pins 5,7,11,9 = I14..I17;
+  threshold = U6/U7 pin 4 (or RV1 wiper).
+
 ## 9. Open questions for the user
 - Line width, typical junction spacing, finish rectangle size (unanswered).
 - Can try 1 continue after touching the finish? (decides `MZ_EXPLORE_AFTER_GOAL`)
