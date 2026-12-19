@@ -1,32 +1,25 @@
 /* Spin / U-turn test mode (APP_MODE_SPINTEST). Runs on the floor, no debugger needed.
  *
  *   SW2 = run the NEXT test, SW3 = run the SAME test again.
- *   Before each test the red LED blinks the test number, then the test runs for 2 s
- *   (tests 10-11 run until the line is under the middle of the bar, max 4 s).
+ *   Before each test the red LED blinks the test number, then the test runs.
+ *   All tests use Motors_Set, so MOTOR_MIN_DUTY and MOTOR_WEAK_GAIN apply.
  *
- *    1  spin RIGHT 30   (left fwd, right back)  both wheels in their "strong" mode
- *    2  spin LEFT  30   (left back, right fwd)  both wheels in their "weak" mode
- *    3  spin RIGHT 45
- *    4  spin LEFT  45
- *    5  left wheel  alone BACKWARD 40   (weak mode)
- *    6  right wheel alone FORWARD  40   (weak mode)
- *    7  left wheel  alone FORWARD  40   (strong mode)
- *    8  right wheel alone BACKWARD 40   (strong mode)
- *    9  spin LEFT 30, weak mode boosted: each wheel at 30 + SPIN_TEST_BOOST
- *   10  U-turn RIGHT on the line at LF_SPIN_SPEED (stops with the line in the middle)
- *   11  U-turn LEFT  on the line at LF_SPIN_SPEED
- *
- * Speeds are the same numbers the line follower uses (Motors_Set, with MOTOR_MIN_DUTY).
+ *   1  drive FORWARD 35 for 2 s, no steering    -> must go straight (wheel balance)
+ *   2  drive BACKWARD 35 for 2 s, no steering   -> must go straight
+ *   3  spin RIGHT at LF_SPIN_SPEED for 3 s      -> slow, in place
+ *   4  spin LEFT  at LF_SPIN_SPEED for 3 s      -> same speed as 3, in place
+ *   5  spin RIGHT 30 for 2 s                    -> compare with the first test run
+ *   6  spin LEFT  30 for 2 s                    -> must now match 5
+ *   7  U-turn RIGHT on the line (stops with the line in the middle, max 6 s)
+ *   8  U-turn LEFT  on the line
  */
 #include "spin_test.h"
 #include "board_io.h"
 #include "Config.h"
 
-#define TEST_COUNT       11U
-#define TEST_RUN_MS      2000U
-#define UTURN_MAX_MS     4000U
-#define UTURN_MIN_MS     300U
-#define SPIN_TEST_BOOST  15
+#define TEST_COUNT       8U
+#define UTURN_MAX_MS     6000U
+#define UTURN_MIN_MS     400U
 
 static void blink_number(uint8_t n)
 {
@@ -53,7 +46,7 @@ static void run_for(int16_t l, int16_t r, uint32_t ms)
     LedRed_Set(false);
 }
 
-/* spin until the line is under the middle of the bar */
+/* spin from standstill until the line is under the middle of the bar */
 static void uturn(int dir)
 {
     uint8_t valid = Sensors_ValidMask();
@@ -73,17 +66,14 @@ static void run_test(uint8_t n)
 {
     blink_number(n);
     switch (n) {
-    case 1:  run_for( 30, -30, TEST_RUN_MS); break;
-    case 2:  run_for(-30,  30, TEST_RUN_MS); break;
-    case 3:  run_for( 45, -45, TEST_RUN_MS); break;
-    case 4:  run_for(-45,  45, TEST_RUN_MS); break;
-    case 5:  run_for(-40,   0, TEST_RUN_MS); break;
-    case 6:  run_for(  0,  40, TEST_RUN_MS); break;
-    case 7:  run_for( 40,   0, TEST_RUN_MS); break;
-    case 8:  run_for(  0, -40, TEST_RUN_MS); break;
-    case 9:  run_for(-(30 + SPIN_TEST_BOOST), 30 + SPIN_TEST_BOOST, TEST_RUN_MS); break;
-    case 10: uturn(1);  break;
-    case 11: uturn(-1); break;
+    case 1: run_for( 35,  35, 2000U); break;
+    case 2: run_for(-35, -35, 2000U); break;
+    case 3: run_for( LF_SPIN_SPEED, -LF_SPIN_SPEED, 3000U); break;
+    case 4: run_for(-LF_SPIN_SPEED,  LF_SPIN_SPEED, 3000U); break;
+    case 5: run_for( 30, -30, 2000U); break;
+    case 6: run_for(-30,  30, 2000U); break;
+    case 7: uturn(1);  break;
+    case 8: uturn(-1); break;
     default: break;
     }
 }

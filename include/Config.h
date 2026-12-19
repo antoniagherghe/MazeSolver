@@ -51,6 +51,12 @@
    is mapped to MOTOR_MIN_DUTY..100 so small corrections still move the wheel. */
 #define MOTOR_MIN_DUTY        15
 
+/* Each motor is weaker in one direction (fast decay: left wheel backward, right wheel
+   forward). That direction gets this much more PWM. Spin test: tests 1-2 must drive
+   straight; if the car curves right when driving forward, raise it; curves left, lower it.
+   [CALIBRATE] 1.4 estimated from the first spin test. */
+#define MOTOR_WEAK_GAIN       1.4f
+
 /* ==========================================================
    HW TEST
    ========================================================== */
@@ -91,7 +97,7 @@
    Stop first (no momentum), spin with both wheels, stop on the line, settle, go on. */
 #define LF_SPIN_BRAKE_MS      80    /* brake this long, then coast ... */
 #define LF_SPIN_STOP_MS       300   /* ... until the car has fully stopped */
-#define LF_SPIN_SPEED         30    /* % per wheel (one forward, one back) */
+#define LF_SPIN_SPEED         15    /* % per wheel (one forward, one back); slow = stable */
 #define LF_SPIN_RAMP_MS       200   /* start at half speed, reach LF_SPIN_SPEED after this */
 #define LF_SPIN_SETTLE_MS     200   /* stand still on the line before following again */
 #define LF_TURN_MIN_MS        80    /* turn at least this long before looking for the new line */

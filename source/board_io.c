@@ -149,6 +149,18 @@ static int16_t min_duty(int16_t v)
     return (int16_t)((v < 0) ? -a : a);
 }
 
+/* The driver uses one DIR pin and one PWM pin per motor. With DIR = 0 (positive channel
+   value) the motor freewheels between PWM pulses (fast decay) and gives clearly less
+   force than with DIR = 1 (slow decay, braked between pulses). Boost the weak direction
+   so both directions of both wheels match. */
+static int16_t weak_boost(int16_t ch)
+{
+    if (ch <= 0) return ch;
+    int32_t v = (int32_t)((float)ch * MOTOR_WEAK_GAIN + 0.5f);
+    if (v > 100) v = 100;
+    return (int16_t)v;
+}
+
 void Motors_Set(int16_t left, int16_t right)
 {
     left  = min_duty(left);
@@ -159,6 +171,8 @@ void Motors_Set(int16_t left, int16_t right)
 #if MOTOR_RIGHT_INVERT
     right = (int16_t)-right;
 #endif
+    left  = weak_boost(left);
+    right = weak_boost(right);
 #if MOTOR_LEFT_CHANNEL == 1
     HbridgeSpeed(&g_hbridge, left, right);
 #else
