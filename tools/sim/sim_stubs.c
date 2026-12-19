@@ -21,6 +21,9 @@
  * 22 like 21, but the line is lost early in the segment (a wobble): explorer spin, drift;
  *    the real corner later is still the route corner
  * 23 route JS: drive straight through the junction without the creep
+ * 24 the mat bug (2026-12-19): route JS then CL. A false junction early in the segment must
+ *    be ignored (not taken as the JS), the real junction with its left branch is driven
+ *    straight through, then the route corner left, then the finish
  * Turns are a spin in place (L = -R): the scripts start their "turning" timeline at the
  * first motor command with L != R after the creep and the full stop.
  */
@@ -109,13 +112,21 @@ uint8_t Sensors_ReadLine(void){
   else if (scen==22){ /* early loss (wobble) -> explorer spin finds it at once; later the corner */
     if (ms<2100) b=C;   /* GO is at ~1910 ms (after the 3 LED blinks) */
     else if (phase==0) { b=0; if (L<0 && R>0){phase=1;tPhase=ms;} }
-    else if (phase==1) { uint32_t d=ms-tPhase; b = d<150?0: d<900?C: 0; if (d>=900) quick_stop_check(ms); if (d>=900 && L<0 && R>0){phase=2;tPhase=ms;} }
+    else if (phase==1) { uint32_t d=ms-tPhase; b = d<150?0: d<1500?C: 0; if (d>=1500) quick_stop_check(ms); if (d>=1500 && L<0 && R>0){phase=2;tPhase=ms;} }
     else { uint32_t d=ms-tPhase;
       b = d<250?0: d<270?0x02: d<290?0x03: d<900?C: 0xF3; }
   }
   else if (scen==23){ /* junction the route passes straight: no creep, no turn */
     if (ms<2000) b=C; else if (ms<2030) b=0x33; else if (ms<2600) b=C; else b=0xF3;
     if (ms>=2030 && ms<2600 && L<=0) { printf("FAIL: stopped at the junction\n"); exit(1); }
+  }
+  else if (scen==24){
+    if (ms<2100) b=C; else if (ms<2130) b=0x33;            /* false junction, 190 ms after GO */
+    else if (ms<2900) b=C; else if (ms<2930) b=0x33;        /* the real one: left branch + straight */
+    else if (ms<3700 || phase==0) { b = (ms<3700)?C:0;
+      if (ms>=2100 && ms<3700 && L<0) { printf("FAIL: turned at a straight-on junction\n"); exit(1); }
+      if (ms>=3700 && L<0 && R>0){phase=1;tPhase=ms;} }
+    else { uint32_t d=ms-tPhase; b = d<250?0: d<270?0x02: d<290?0x03: d<900?C: 0xF3; }
   }
   else if (scen==14){ /* crossroads, then a noise blip at the start of the left spin */
     if (ms<2000) b=C; else if (ms<2030) b=0xF3; else if (phase==0 && !(L<0 && R>0)) b=C;

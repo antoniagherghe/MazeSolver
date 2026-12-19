@@ -162,14 +162,23 @@
    COURSE MEMORY: SW2 = the EXPLORER (slow, left priority, records the course and saves the
    shortest route to flash), SW3 = the SPEEDSTER (drives that route fast, see route.h).
    ========================================================== */
-#define LF_FAST_SPEED         30    /* % speedster sprint on known straights            [CALIBRATE] */
-#define LF_SPRINT_FRAC        0.6f  /* sprint this part of a known segment, then back to
-                                       LF_BASE_SPEED before the next event              [CALIBRATE] */
+#define LF_FAST_SPEED         40    /* % speedster sprint on known straights (was 30)   [CALIBRATE] */
+/* The speedster measures distance as speed % x ms. The explorer's segment time x
+   LF_EXPLORER_SPEED is its distance to the next event (18 % minus the soft start). */
+#define LF_EXPLORER_SPEED     17.0f
+/* The car barely moves below this %, so real speed ~ (% - LF_SPEED_DEADBAND): 40 % is more
+   than 40/18 x faster than 18 %. Counting it errs towards slowing down early (safe).
+   Slows far too early -> lower; still fast when it reaches events -> raise.   [CALIBRATE] */
+#define LF_SPEED_DEADBAND     8.0f
+/* sprint until, braking included, LF_SPRINT_FRAC of the distance to the next event is
+   driven; the rest is at LF_BASE_SPEED, so events are met at explorer speed.
+   Reaches an event still fast -> lower; slow too early -> raise.                  [CALIBRATE] */
+#define LF_SPRINT_FRAC        0.7f
 /* Soft start: after every stop the base speed ramps from LF_MIN_SPEED to LF_BASE_SPEED
    (14 -> 18 in ~0.27 s). */
 #define LF_ACCEL              0.03f /* % per loop (2 ms) */
-#define LF_SPRINT_ACCEL       0.05f /* % per loop above LF_BASE_SPEED: 18 -> 30 in ~0.5 s */
-#define LF_DECEL              0.25f /* % per loop: 30 -> 18 in ~0.1 s */
+#define LF_SPRINT_ACCEL       0.1f  /* % per loop above LF_BASE_SPEED: 18 -> 40 in ~0.45 s */
+#define LF_DECEL              0.25f /* % per loop: 40 -> 18 in ~0.18 s */
 #define LF_STRAIGHT_BLANK_MS  200   /* after driving straight through a known junction, ignore it */
 /* 1: the speedster drives straight through junctions the route says to pass, without the
    creep (only when every branch it sees is one the explorer saw there). */
@@ -182,9 +191,11 @@
 #define LF_QUICK_STOP_MS      120   /* brake before the spin (kills the forward roll) */
 #define LF_QUICK_SPIN_SPEED   14    /* % (explorer 12; left x LF_SPIN_LEFT_GAIN) */
 #define LF_QUICK_SETTLE_MS    80    /* brake on the new line, then follow */
-/* the line ends under the bar with a route corner due: spin toward it, but only after this
-   part of the expected segment time (an earlier loss is a wobble: explorer rules) */
-#define LF_ROUTE_CORNER_FRAC  0.5f
+/* A junction, or the line ending under the bar, only counts as the next route event after
+   this part of the explorer's distance to it. Earlier = a wobble or the bar crossing a line
+   at an angle: a junction is ignored (keep following), a lost line uses explorer rules.
+   (On the mat a junction counted too early made the car take the NEXT route turn.) */
+#define LF_ROUTE_EVENT_FRAC   0.5f
 #define LF_START_DELAY_MS     1000  /* after pressing SW2 */
 #define LF_TELEMETRY_MS       200   /* print period when DEBUG_PRINT */
 

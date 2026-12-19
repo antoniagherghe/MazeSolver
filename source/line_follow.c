@@ -3,7 +3,7 @@
  *  - EXPLORER (SW2): slow and steady, left priority, learns the course (every junction,
  *    corner, dead end and the driving time between them) and stores it, plus the shortest
  *    route (dead ends removed), in flash.
- *  - SPEEDSTER (SW3): drives that route: sprints the straights (LF_FAST_SPEED) and slows
+ *  - SPEEDSTER (SW3): drives that route: sprints the straights (LF_FAST_SPEED, by distance) and slows
  *    to LF_BASE_SPEED before each known event, takes the route's turn at each junction as a
  *    quick spin in place (short brake, no long stop or settle), drives straight through known straight junctions. If what
  *    it finds does not match the route it continues with the explorer's rules (route.c).
@@ -386,7 +386,7 @@ void LineFollow_Run(void)
     /* course memory */
     lf_mode_t mode = LFM_EXPLORER;
     route_t route;                  /* speedster: where it is on the route */
-    Route_Start(&route, 0);
+    Route_Start(&route, 0, LF_EXPLORER_SPEED - LF_SPEED_DEADBAND);
     uint32_t tRun = 0;              /* when the run started (GO) */
     uint32_t tSeg = 0;              /* start of the current segment (left the last event) */
     uint32_t blankUntil = 0;        /* speedster: ignore junctions until then (straight through) */
@@ -430,7 +430,7 @@ void LineFollow_Run(void)
                 } else if (s_planValid) {       /* speedster: drive the route */
                     mode = LFM_SPEEDSTER;
                     Course_Reset(&s_rec);
-                    Route_Start(&route, &s_plan);
+                    Route_Start(&route, &s_plan, LF_EXPLORER_SPEED - LF_SPEED_DEADBAND);
                     st = ST_ARMING; tState = now;
                 } else {                        /* no plan: rapid blink, stay idle */
                     for (int i = 0; i < 10; i++) { LedRed_Toggle(); DelayMs(50); }
@@ -492,6 +492,9 @@ void LineFollow_Run(void)
         uint8_t bits = Sensors_ReadLine();
         int32_t pos = 0;
         uint8_t n = line_position(bits, &pos);
+        /* speedster: distance driven since the last event (the last loop's wheel command) */
+        if (st == ST_RUN && mode == LFM_SPEEDSTER)
+            Route_Drive(&route, 0.5f * (float)(l + r) - LF_SPEED_DEADBAND, LF_LOOP_MS);
 
         /* finish rectangle: all black long enough while driving forward. Not while spinning:
            a car lifted off the mat also reads all black, and must not save a false course */
@@ -542,6 +545,17 @@ void LineFollow_Run(void)
             } else {
                 juncCount = 0;
             }
+            /* speedster on route: a junction before it has driven LF_ROUTE_EVENT_FRAC of the
+               explorer's distance to the next event is not that event (a wobble, the bar
+               crossing a line at an angle): ignore it and keep following the line */
+            if (juncCount >= LF_JUNC_CONFIRM && mode == LFM_SPEEDSTER && route.onRoute &&
+                Route_Progress(&route) < LF_ROUTE_EVENT_FRAC) {
+                juncCount = 0;
+                blankUntil = now + LF_STRAIGHT_BLANK_MS;
+#if DEBUG_PRINT
+                PRINTF("JUNCTION ignored (too early for the route)\r\n");
+#endif
+            }
             if (LF_SPEEDSTER_STRAIGHT_THROUGH && juncCount >= LF_JUNC_CONFIRM && mode == LFM_SPEEDSTER) {
                 /* speedster: a junction the route says to drive straight through: no creep */
                 uint8_t seen = (uint8_t)((candLeft ? EX_L : 0U) | (candRight ? EX_R : 0U));
@@ -586,7 +600,9 @@ void LineFollow_Run(void)
                 uint8_t cnt = popcount3(opt);
                 /* left priority (explorer, and the speedster once off route) */
                 choice = seenLeft ? 'L' : straight ? 'S' : seenRight ? 'R' : 'B';
-                bool onRoute = (mode == LFM_SPEEDSTER) && Route_Junction(&route, opt, &choice);
+                route_match_t rm = (mode == LFM_SPEEDSTER && route.onRoute) ? Route_Junction(&route, opt, &choice) : ROUTE_OFF;
+                bool onRoute = (rm == ROUTE_MATCH);
+                if (rm == ROUTE_IGNORE) choice = 'S';    /* only the straight: not a junction */
                 (void)Course_Add(&s_rec, (cnt >= 2U) ? EV_JUNC : (cnt == 1U) ? EV_CORNER : EV_DEAD,
                                  opt, choice, (uint32_t)(tState - tSeg));
                 int32_t turnDir = (choice == 'L') ? -1 : (choice == 'R') ? 1 : (choice == 'S') ? 0 : LF_UTURN_DIR;
@@ -693,10 +709,14 @@ void LineFollow_Run(void)
                The explorer drove the segment in expectMs at LF_BASE_SPEED: at the sprint
                speed the same distance takes about BASE / FAST as long. */
             float baseTarget = (float)LF_BASE_SPEED;
-            if (mode == LFM_SPEEDSTER && Route_Active(&route)) {
-                uint32_t expectMs = Route_NextSegMs(&route);
-                uint32_t sprintMs = (uint32_t)((float)expectMs * LF_SPRINT_FRAC * (float)LF_BASE_SPEED / (float)LF_FAST_SPEED);
-                if ((uint32_t)(now - tSeg) < sprintMs) baseTarget = (float)LF_FAST_SPEED;
+            float expDist = Route_ExpectedDist(&route);
+            if (mode == LFM_SPEEDSTER && route.onRoute && expDist > 0.0f) {
+                /* sprint while, after slowing down from the current speed, it would still be
+                   short of LF_SPRINT_FRAC of the explorer's distance to the next event */
+                float over = baseCmd - (float)LF_BASE_SPEED;
+                float brakeDist = (over > 0.0f) ? (over / LF_DECEL) * (float)LF_LOOP_MS *
+                                                  0.5f * (baseCmd + (float)LF_BASE_SPEED) : 0.0f;
+                if (route.segDist + brakeDist < LF_SPRINT_FRAC * expDist) baseTarget = (float)LF_FAST_SPEED;
             }
             if (baseCmd < baseTarget) {
                 baseCmd += (baseCmd < (float)LF_BASE_SPEED) ? LF_ACCEL : LF_SPRINT_ACCEL;
@@ -749,9 +769,7 @@ void LineFollow_Run(void)
                 /* speedster on route with a corner due (not a wobble early in the segment):
                    quick spin toward the route's corner */
                 char rc = (mode == LFM_SPEEDSTER) ? Route_NextCorner(&route) : 0;
-                uint32_t dueMs = (uint32_t)((float)Route_NextSegMs(&route) * LF_ROUTE_CORNER_FRAC *
-                                            (float)LF_BASE_SPEED / (float)LF_FAST_SPEED);
-                if (rc != 0 && (uint32_t)(lostSince - tSeg) >= dueMs) {
+                if (rc != 0 && Route_Progress(&route) >= LF_ROUTE_EVENT_FRAC) {
                     (void)Course_Add(&s_rec, EV_CORNER, 0U, rc, (uint32_t)(lostSince - tSeg));
                     Route_Corner(&route, rc, true);
                     why = (rc == 'L') ? "ROUTE CORNER LEFT" : "ROUTE CORNER RIGHT";

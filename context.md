@@ -75,8 +75,12 @@ owner wants slow, steady and controlled first.
   **Read it over USB, no debug session:** `python3 tools/course_read.py -o file.txt` (LinkServer
   flash dump), then `tools/course_map.py`. Press SW2 to stop a run before lifting the car.
   **Speedster** (`source/route.c`, pure): while what it finds matches the route it is "on
-  route": sprints the first `LF_SPRINT_FRAC` of each known segment at `LF_FAST_SPEED` 30 %
-  (segment time scaled by 18/30), back to 18 % before the event; route turns are a quick
+  route": measures distance (speed above `LF_SPEED_DEADBAND` x time; the explorer's
+  distance = its segment time x (`LF_EXPLORER_SPEED` - deadband)), sprints at
+  `LF_FAST_SPEED` 40 % until `LF_SPRINT_FRAC` 0.7 of it (braking included), then 18 % to the
+  event (also to the finish). A junction or a lost line only counts as the next route event
+  after `LF_ROUTE_EVENT_FRAC` 0.5 of that distance (earlier = ignored / explorer rules), and
+  a junction where no branch was seen is ignored (straight on). Route turns are a quick
   spin in place (`LF_QUICK_STOP_MS` 120 brake, `LF_QUICK_SPIN_SPEED` 14,
   `LF_QUICK_SETTLE_MS` 80; the explorer stops 500 and settles 400); known straight junctions are driven
   straight through (`LF_SPEEDSTER_STRAIGHT_THROUGH`); a line ending under the bar when a
@@ -89,6 +93,14 @@ owner wants slow, steady and controlled first.
   corner (C R): the arc took ~0.9 s (spin: 0.37 s) and the line was lost at the edge right
   after. Arc around the inner wheel leaves the bar half a car width off the new line ->
   replaced by the quick spin in place. Both runs end with a 'finish' = car lifted.
+- 2026-12-19 ~23:30, mat (run not read yet, the car was not plugged in): speedster with
+  quick spins took every turn without losing the line, but at route step 7 (J S, left
+  branch + straight: raw 9/11) it turned LEFT into the dead end, and it is too slow.
+  Likely: something earlier counted as step 7 (a false junction straight after the step-6
+  turn matched "J S" because S always fit), so step 8's left was taken at step 7. Fixed by
+  the distance gate and the branch check above (sim scenario 24). Confirm with the run.
+  The map drew a junction visited twice (into a dead end and back) at two places: now
+  the return retraces the way in, and the labels are the speedster's route steps.
 - At start-up, with a debugger connected, the car prints the stored course
   (`#COURSE BEGIN ... #COURSE END`). `tools/course_map.py` turns that text into an HTML map.
 - `DEBUG_PRINT 0`: semihosting prints stop the car when the debugger is unplugged. Turn on only
@@ -132,7 +144,7 @@ owner wants slow, steady and controlled first.
    of left and right junction turns -> tune `LF_SPIN_LEFT_GAIN`; set `LF_SPIN_90_MS` to the
    real left 90-degree time; check dead ends are 'D' and corners 'C'.
    Turn short of / past 90 degrees -> tune `LF_INCH_MS` (see Config.h).
-2. Speedster (SW3) with quick spins, flashed 2026-12-19 23:10, NOT yet tested on the mat.
+2. Speedster (SW3) with distance sprint + route gate: NOT yet flashed (car unplugged).
    Watch: the spin overshooting the line (`LF_QUICK_SPIN_SPEED`, `LF_QUICK_SETTLE_MS`), the
    car rolling past a corner before it spins (`LF_QUICK_STOP_MS`), overshoot at 30 %
    (`LF_KD`, `LF_SPRINT_FRAC`), off route (the map's run table, then the raw run).
