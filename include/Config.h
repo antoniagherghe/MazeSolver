@@ -87,7 +87,9 @@
 #define LF_ARC_OUTER          45    /* % */
 #define LF_ARC_INNER          0     /* % */
 /* U-turn and lost-line recovery: spin in place. */
-#define LF_TURN_SPEED         32    /* % (one wheel forward, one back) */
+#define LF_TURN_SPEED         50    /* % (one wheel forward, one back); 32 stalled the backward wheel */
+#define LF_TURN_KICK          70    /* % for the first LF_TURN_KICK_MS of a spin, to break the stall */
+#define LF_TURN_KICK_MS       100
 #define LF_TURN_MIN_MS        80    /* turn at least this long before looking for the new line */
 #define LF_TURN_TIMEOUT_MS    3000  /* stop if no line found (a U-turn fits) */
 /* Line lost while running: lost at the edge (|pos| >= LF_CORNER_POS) = abrupt curve,

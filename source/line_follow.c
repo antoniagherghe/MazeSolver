@@ -240,8 +240,11 @@ void LineFollow_Run(void)
                 if (turnDir < 0) { l = LF_ARC_INNER; r = LF_ARC_OUTER; }
                 else             { l = LF_ARC_OUTER; r = LF_ARC_INNER; }
             } else {
-                if (turnDir < 0) { l = -LF_TURN_SPEED; r = LF_TURN_SPEED; }
-                else             { l = LF_TURN_SPEED;  r = -LF_TURN_SPEED; }
+                /* spin in place: both wheels, opposite directions; a short kick first so
+                   the backward wheel does not stall */
+                int16_t sp = ((uint32_t)(now - tState) < LF_TURN_KICK_MS) ? LF_TURN_KICK : LF_TURN_SPEED;
+                if (turnDir < 0) { l = (int16_t)-sp; r = sp; }
+                else             { l = sp; r = (int16_t)-sp; }
             }
             Motors_Set(l, r);
 
