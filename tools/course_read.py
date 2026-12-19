@@ -9,9 +9,10 @@
 Then draw it:  python3 tools/course_map.py tools/course.txt -o map.html
 
 The course lives in the second-to-last 8 KB sector of the 2 MB flash (course_flash.c):
-slot 0 (+0) = the plan for try 2, slots 1..7 (+1024 each) = the last 7 try-1 recordings,
-each with a run number. "#COURSE RAW" is the newest run (what course_map.py draws), older
-runs follow as "#COURSE RUN <number>". Event lines: E <i> <kind> <turn> <exits> <segMs>
+slot 0 (+0) = the speedster route, slots 1..7 (+1024 each) = the last 7 runs (either kind),
+each with a run number. "#COURSE RAW" is the newest explorer run (what course_map.py draws);
+every stored run follows as "#COURSE RUN <number> <events> <explorer|speedster> <ms>"
+(ms = total run time, 0 = not recorded: firmware before the speedster). Event lines: E <i> <kind> <turn> <exits> <segMs>
 <spinMs> (spinMs = how long the spin of that turn took to find the line, 0 = no spin).
 Uses LinkServer's flash dump, which halts the program for a moment.
 """
@@ -22,7 +23,9 @@ DEVICE = "MCXN947:FRDM-MCXN947"
 ADDR = 0x200000 - 2 * 0x2000      # second-to-last sector
 SLOT, SLOTS = 1024, 8
 MAGIC, VERSION, MAX_EVENTS = 0x43525331, 2, 120
-HEAD = struct.Struct("<IHHHHHHI")  # magic, version, count, rawCount, deadLeft, seq, reserved, crc
+HEAD = struct.Struct("<IHHHHHHI")  # magic, version, count, rawCount, deadLeft, seq, info, crc
+INFO_SPEEDSTER = 0x8000              # info: bit 15 = speedster run, bits 0-14 = time / 10 ms
+INFO_TIME_MASK = 0x7FFF
 EVENT = struct.Struct("<BBcBHH")   # type, exits, turn, reserved, segMs, spinMs
 KIND = {1: "J", 2: "C", 3: "D", 4: "F", 5: "X"}
 
@@ -43,18 +46,19 @@ def plan_crc(rec):
 
 
 def header(rec):
-    """(seq, count) of a valid record, else None"""
-    magic, version, count, _, _, seq, _, crc = HEAD.unpack_from(rec)
+    """(seq, count, who, ms) of a valid record, else None"""
+    magic, version, count, _, _, seq, info, crc = HEAD.unpack_from(rec)
     if magic != MAGIC or version != VERSION or count > MAX_EVENTS or crc != plan_crc(rec):
         return None
-    return seq, count
+    who = "speedster" if info & INFO_SPEEDSTER else "explorer"
+    return seq, count, who, (info & INFO_TIME_MASK) * 10
 
 
-def decode(name, rec):
+def decode(name, rec, run_info=False):
     h = header(rec)
     if h is None:
         return [f"#COURSE {name} none"]
-    lines = [f"#COURSE {name} {h[1]}"]
+    lines = [f"#COURSE {name} {h[1]}" + (f" {h[2]} {h[3]}" if run_info else "")]
     for i in range(h[1]):
         typ, exits, turn, _, seg, spin = EVENT.unpack_from(rec, HEAD.size + i * EVENT.size)
         ex = ("L" if exits & 1 else "-") + ("S" if exits & 2 else "-") + ("R" if exits & 4 else "-")
@@ -65,11 +69,12 @@ def decode(name, rec):
 def render(data):
     slots = [data[k * SLOT:(k + 1) * SLOT] for k in range(SLOTS)]
     runs = sorted((header(r)[0], r) for r in slots[1:] if header(r) is not None)
+    explored = [r for r in runs if header(r[1])[2] == "explorer"]
     out = ["#COURSE BEGIN"]
-    out += decode("RAW", runs[-1][1]) if runs else ["#COURSE RAW none"]
+    out += decode("RAW", explored[-1][1]) if explored else ["#COURSE RAW none"]
     out += decode("PLAN", slots[0])
-    for seq, rec in reversed(runs):          # newest first, the newest again with its number
-        out += decode(f"RUN {seq}", rec)
+    for seq, rec in reversed(runs):          # newest first
+        out += decode(f"RUN {seq}", rec, run_info=True)
     out.append("#COURSE END")
     return "\n".join(out) + "\n"
 

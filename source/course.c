@@ -45,12 +45,65 @@ static char from_ang(int a)
     }
 }
 
+/* A junction missed on the way back from a dead end (the explorer drove straight through it,
+ * e.g. while it still ignores junctions right after the U-turn) breaks the rule below: the
+ * junction after the dead end is then the NEXT junction, and merging it with the one before
+ * makes it vanish from the route (mat 2026-12-19: the speedster took a left there). */
+#define CRS_RETURN_SLACK_MS  200U   /* the way back is normally SHORTER than the way in */
+
+/* exits the junction ev (arrived on heading 0, exits ev->exits, turned ev->turn) shows when the
+ * car comes back to it from the branch it took: every other direction, relative to the new
+ * heading */
+static uint8_t exits_on_return(const crs_event_t *ev)
+{
+    int out = ang(ev->turn), back = out + 180;
+    int dirs[4] = { 180, -1, -1, -1 };              /* where it came from */
+    if (ev->exits & EX_L) dirs[1] = 270;
+    if (ev->exits & EX_S) dirs[2] = 0;
+    if (ev->exits & EX_R) dirs[3] = 90;
+    uint8_t ex = 0U;
+    for (int k = 0; k < 4; k++) {
+        if (dirs[k] < 0 || dirs[k] == out) continue;
+        char t = from_ang(dirs[k] - back);
+        ex |= (t == 'L') ? EX_L : (t == 'S') ? EX_S : (t == 'R') ? EX_R : 0U;
+    }
+    return ex;
+}
+
+/* junction i, dead end i+1, junction i+2: was a junction missed between the dead end and i+2?
+ * Both must hold: i+2 shows an exit the junction i cannot have on the way back, and the way
+ * back took longer than the way in. Then the car drove straight through junction i: put it
+ * back (turn S), and take the way back to it off the next segment. */
+static void repair_missed_returns(crs_plan_t *p)
+{
+    for (int k = 1; k + 1 < (int)p->count; k++) {
+        const crs_event_t *i = &p->ev[k - 1], *d = &p->ev[k];
+        crs_event_t *j = &p->ev[k + 1];
+        if (d->type != EV_DEAD || i->type != EV_JUNC || j->type != EV_JUNC) continue;
+        uint8_t expect = exits_on_return(i);
+        if ((j->exits & (uint8_t)~expect) == 0U) continue;
+        if ((uint32_t)j->segMs <= (uint32_t)d->segMs + CRS_RETURN_SLACK_MS) continue;
+        if (p->count >= CRS_MAX_EVENTS) return;
+        crs_event_t missed = { 0 };
+        missed.type = EV_JUNC;
+        missed.exits = expect;
+        missed.turn = 'S';
+        missed.segMs = d->segMs;                      /* the way back <= the way in */
+        j->segMs = (uint16_t)(j->segMs - d->segMs);   /* from there on: the rest */
+        memmove(&p->ev[k + 2], &p->ev[k + 1], (size_t)((int)p->count - k - 1) * sizeof(crs_event_t));
+        p->ev[k + 1] = missed;
+        p->count++;
+        k++;
+    }
+}
+
 /* Dead end at k: the nearest junction before it (i) and after it (j) are the same physical
  * junction (no junction in between, only corners that are driven there and back). Replace
  * i..j by one turn at that junction: x + 180 + y degrees. If that is 'B' the whole branch
  * was a dead end, which is removed in the next round. */
 uint16_t Course_Simplify(crs_plan_t *p)
 {
+    repair_missed_returns(p);
     bool changed = true;
     while (changed) {
         changed = false;

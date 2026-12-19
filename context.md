@@ -62,18 +62,58 @@ owner wants slow, steady and controlled first.
   < 1.5 corner, else dead end. A left branch seen just before = corner.
 - Finish: all sensors black for 80 ms, only while following / creeping (a lifted car reads
   all black too: not during spins).
-- **Course memory**: SW2 = try 1 (learn), SW3 = try 2 (replay). Try 1 records every junction
+- **Course memory**: SW2 = the **explorer** (learn), SW3 = the **speedster** (drive the route).
+  The explorer records every junction
   (exits seen, turn taken), corner, dead end and the driving time between them; at the finish
   it removes dead ends (x+180+y rule, `Course_Simplify`) and saves the **raw recording and the
   plan to flash** (2nd-to-last 8 KB sector, ROM flash API `drivers/fsl_flash.*` from the SDK).
   Format v2: slot 0 = plan, slots 1-7 = the **last 7 runs** (run number `seq`), each event
-  with the spin time of its turn (`spinMs`). Also saved when try 1 is stopped by a button or
-  gives up (raw only, EV_STOP at the end; the plan is kept).
+  with the spin time of its turn (`spinMs`), and the header's `info` = which run it was
+  (bit 15 = speedster) and its total time in 10 ms. Every run is saved (speedster runs too);
+  only an explorer run that reaches the finish replaces the route. A run stopped by a button
+  or giving up is saved with EV_STOP at the end.
   **Read it over USB, no debug session:** `python3 tools/course_read.py -o file.txt` (LinkServer
   flash dump), then `tools/course_map.py`. Press SW2 to stop a run before lifting the car.
-  Try 2 makes the same moves but takes the plan's choice at each junction; sprinting
-  (`LF_FAST_SPEED`) and driving straight through known junctions
-  (`LF_REPLAY_STRAIGHT_THROUGH`) exist but are OFF for now.
+  **Speedster** (`source/route.c`, pure): while what it finds matches the route it is "on
+  route": measures distance (speed above `LF_SPEED_DEADBAND` x time; the explorer's
+  distance = its segment time x (`LF_EXPLORER_SPEED` - deadband)), sprints at
+  `LF_FAST_SPEED` 40 % until `LF_SPRINT_FRAC` 0.7 of it (braking included), then 18 % to the
+  event (also to the finish). A junction or a lost line only counts as the next route event
+  after `LF_ROUTE_EVENT_FRAC` 0.5 of that distance (earlier = ignored / explorer rules), and
+  a junction where no branch was seen is ignored (straight on). Route turns are a quick
+  spin in place (`LF_QUICK_STOP_MS` 120 brake, `LF_QUICK_SPIN_SPEED` 14,
+  `LF_QUICK_SETTLE_MS` 80; the explorer stops 500 and settles 400); known straight junctions are driven
+  straight through (`LF_SPEEDSTER_STRAIGHT_THROUGH`); a line ending under the bar when a
+  route corner is due (after half its expected time) arcs into it. The first mismatch (route
+  turn not among the exits, a dead end, a lost-line corner on the wrong side) = off route
+  for the rest of the run: explorer rules (left priority, 18 %, spins). The explorer's
+  behaviour is unchanged (simulator scenarios 1-18 identical to before).
+- 2026-12-19 23:00, mat (`tools/runs/2026-12-19_230247.*`): explorer run 2 finished (57.0 s,
+  new route, same 17 steps). Speedster runs 3 and 4 with **arc turns** missed the first
+  corner (C R): the arc took ~0.9 s (spin: 0.37 s) and the line was lost at the edge right
+  after. Arc around the inner wheel leaves the bar half a car width off the new line ->
+  replaced by the quick spin in place. Both runs end with a 'finish' = car lifted.
+- 2026-12-19 ~23:30, mat (run not read yet, the car was not plugged in): speedster with
+  quick spins took every turn without losing the line, but at route step 7 (J S, left
+  branch + straight: raw 9/11) it turned LEFT into the dead end, and it is too slow.
+  Likely: something earlier counted as step 7 (a false junction straight after the step-6
+  turn matched "J S" because S always fit), so step 8's left was taken at step 7. Fixed by
+  the distance gate and the branch check above (sim scenario 24). Confirm with the run.
+  The map drew a junction visited twice (into a dead end and back) at two places: now
+  the return retraces the way in, and the labels are the speedster's route steps.
+- 2026-12-19 23:32 (`tools/runs/2026-12-19_233232.*`; the sector had been overwritten by
+  someone else's firmware, so a new explorer run first): explorer run 1 finished (57.3 s),
+  but on the way back from the step-6 dead end it drove through the T junction without
+  seeing it (way back 978 ms vs 530 in; normally SHORTER). Course_Simplify merged the T with
+  the next junction (left branch + straight), which dropped "step 7 straight" from the
+  route; the speedster (run 2) took the route's next step there, a left, into the dead end
+  (the bug seen on the mat), then went off route and finished on explorer rules (43.7 s).
+  Fix: `repair_missed_returns` in course.c puts the missed junction back (turn S) when the
+  junction after a dead end shows an exit the first one cannot have on the way back AND
+  the way back took > way in + 200 ms. The route on the board was rebuilt this way (17
+  steps, same as the earlier good route) and written at 0x1FC000. While still on route, the
+  speedster was only ~10 % faster per straight: it now ramps 0.2 %/loop also after turns
+  (`LF_SPRINT_ACCEL`), quick spin 16 %.
 - At start-up, with a debugger connected, the car prints the stored course
   (`#COURSE BEGIN ... #COURSE END`). `tools/course_map.py` turns that text into an HTML map.
 - `DEBUG_PRINT 0`: semihosting prints stop the car when the debugger is unplugged. Turn on only
@@ -117,8 +157,12 @@ owner wants slow, steady and controlled first.
    of left and right junction turns -> tune `LF_SPIN_LEFT_GAIN`; set `LF_SPIN_90_MS` to the
    real left 90-degree time; check dead ends are 'D' and corners 'C'.
    Turn short of / past 90 degrees -> tune `LF_INCH_MS` (see Config.h).
-2. If try 1 is clean: try 2 (SW3).
-3. Later: raise speeds, enable `LF_FAST_SPEED` sprint and `LF_REPLAY_STRAIGHT_THROUGH`.
+2. Speedster (SW3) with distance sprint, route gate, repaired route: flashed 2026-12-19
+   23:45, NOT yet tested on the mat.
+   Watch: the spin overshooting the line (`LF_QUICK_SPIN_SPEED`, `LF_QUICK_SETTLE_MS`), the
+   car rolling past a corner before it spins (`LF_QUICK_STOP_MS`), overshoot at 30 %
+   (`LF_KD`, `LF_SPRINT_FRAC`), off route (the map's run table, then the raw run).
+3. Later: raise `LF_FAST_SPEED` once it finishes reliably.
 4. Maybe: a run recorder (sensor bits + decisions in RAM, saved to flash) for detailed
    post-run analysis (the old branch fix/junction-turns has one, `run_log.c` + `runlog.py`).
 

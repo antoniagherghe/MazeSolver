@@ -35,10 +35,14 @@ typedef struct {
     uint16_t    rawCount;   /* events recorded before simplifying (info) */
     uint16_t    deadLeft;   /* dead ends that could not be removed (should be 0) */
     uint16_t    seq;        /* run number (raw recordings in flash, newest = highest) */
-    uint16_t    reserved;
+    uint16_t    info;       /* CRS_INFO_*: which run it was and how long it took (0 = old) */
     uint32_t    crc;        /* CRC32 of everything after this field */
     crs_event_t ev[CRS_MAX_EVENTS];
 } crs_plan_t;
+
+/* info: bit 15 = a speedster run (else explorer), bits 0-14 = run time in 10 ms units */
+#define CRS_INFO_SPEEDSTER   0x8000U
+#define CRS_INFO_TIME_MASK   0x7FFFU
 
 void     Course_Reset(crs_plan_t *p);
 bool     Course_Add(crs_plan_t *p, uint8_t type, uint8_t exits, char turn, uint32_t segMs);
