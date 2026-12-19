@@ -65,6 +65,8 @@ def show_once():
     with open(out, "w", encoding="utf-8") as f:
         f.write(course_map.page(recs, note))
     print(course_map.summary(recs))
+    for seq, who, result, secs in course_map.run_rows(recs)[:1]:
+        print(f"Newest run: #{seq} {who}, {result}, {secs}")
     print(("saved tools/runs/" + stamp + ".txt" if is_new else "nothing new since the last saved run") + ", map: " + out)
     subprocess.run(["/usr/bin/open", out], check=False)
 

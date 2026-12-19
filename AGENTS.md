@@ -5,7 +5,8 @@ Read this first, then `context.md` (current state, hardware facts, test history)
 
 ## What this is
 Firmware for an NXP Cup line follower (FRDM-MCXN947, Cortex-M33, MCUXpresso SDK) that learns
-a course of straights and 90-degree turns on try 1 and replays the shortest route on try 2.
+a course of straights and 90-degree turns with the explorer (SW2) and drives the shortest
+route fast with the speedster (SW3).
 Everything is in `APP_MODE_LINEFOLLOW` (`source/line_follow.c`); all tunables are in
 `include/Config.h`.
 
@@ -56,8 +57,8 @@ re-import the root folder as the IDE project; not done yet.)
 
 ## Code map (main parts)
 - `source/line_follow.c`: state machine IDLE/ARMING/RUN/JUNCTION/TURN/DONE. RUN = PID +
-  junction detection; JUNCTION = creep and note exits, decide (left priority, or the plan in
-  try 2); TURN = stop, spin in place toward the side until the line is under sensors 4-5, settle (every turn: junction, corner, U-turn,
+  junction detection; JUNCTION = creep and note exits, decide (left priority, or the route
+  for the speedster, `source/route.c`); TURN = speedster on route: arc without stopping; else stop, spin in place toward the side until the line is under sensors 4-5, settle (every turn: junction, corner, U-turn,
   lost line). A lost line near the middle spins left and the spin time tells drift /
   corner / dead end (`classify_lost`).
 - `source/course.c` (pure, host-testable): event recording, `Course_Simplify` (dead-end

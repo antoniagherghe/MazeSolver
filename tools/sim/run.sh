@@ -7,9 +7,20 @@ mkdir -p "$OUT"
 sed "s/^#define DEBUG_PRINT .*/#define DEBUG_PRINT 1/" "$ROOT/include/Config.h" > "$OUT/Config.h"
 # -I"$HERE" first: its board_io.h / fsl_debug_console.h stubs replace the real ones
 gcc -O1 -w -DLF_HOST_SIM -I"$OUT" -I"$HERE" -I"$ROOT/include" -o "$OUT/sim" \
-    "$HERE/sim_stubs.c" "$HERE/cstub.c" "$ROOT/source/line_follow.c" "$ROOT/source/course.c" -lm
+    "$HERE/sim_stubs.c" "$HERE/cstub.c" "$ROOT/source/line_follow.c" "$ROOT/source/course.c" \
+    "$ROOT/source/route.c" -lm
+PAT='JUNCTION|LEFT \(|RIGHT|STRAIGHT|FINISH|DEADEND|done|STOP|LOST|scan|FAIL|recorded|SAVED|SPEED|drift'
 for s in $(seq 1 18); do
-  echo "## $s: $("$OUT/sim" $s | grep -E 'JUNCTION|LEFT \(|RIGHT|STRAIGHT|FINISH|DEADEND|done|STOP|LOST|scan|FAIL|recorded' | tr '\n' ' ')"
+  echo "## $s: $("$OUT/sim" $s | grep -E "$PAT" | tr '\n' ' ')"
 done
+# speedster: SPD = the stored route (type+turn : exits @ explorer ms to reach it)
+spd() { echo "## $1 speedster [$2]: $(SPD="$2" "$OUT/sim" $1 | grep -E "$PAT" | tr '\n' ' ')"; }
+spd 19 "JL:LR@1000 F"
+spd 20 "JR:LR@1000 F"
+spd 21 "CL:L@1500 F"
+spd 22 "CL:L@1500 F"
+spd 23 "JS:LS@2000 F"
 gcc -O1 -w -I"$HERE" -I"$ROOT/include" -o "$OUT/test_course" "$HERE/test_course.c" "$ROOT/source/course.c"
 "$OUT/test_course"
+gcc -O1 -Wall -Wextra -I"$HERE" -I"$ROOT/include" -o "$OUT/test_route" "$HERE/test_route.c" "$ROOT/source/route.c" "$ROOT/source/course.c"
+"$OUT/test_route"

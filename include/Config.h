@@ -159,19 +159,30 @@
 #define LF_FINISH_MS          80
 
 /* ==========================================================
-   COURSE MEMORY: SW2 = try 1 (learn, left priority, records the course and saves the
-   shortest route to flash), SW3 = try 2 (replay the route, faster on straights).
+   COURSE MEMORY: SW2 = the EXPLORER (slow, left priority, records the course and saves the
+   shortest route to flash), SW3 = the SPEEDSTER (drives that route fast, see route.h).
    ========================================================== */
-#define LF_FAST_SPEED         18    /* % on straights in try 2: same as LF_BASE_SPEED for now (no sprint) [CALIBRATE] */
-#define LF_SPRINT_FRAC        0.6f  /* sprint this part of a known segment, then slow   [CALIBRATE] */
+#define LF_FAST_SPEED         30    /* % speedster sprint on known straights            [CALIBRATE] */
+#define LF_SPRINT_FRAC        0.6f  /* sprint this part of a known segment, then back to
+                                       LF_BASE_SPEED before the next event              [CALIBRATE] */
 /* Soft start: after every stop the base speed ramps from LF_MIN_SPEED to LF_BASE_SPEED
-   (14 -> 18 in ~0.27 s). Also the sprint ramp in try 2. */
+   (14 -> 18 in ~0.27 s). */
 #define LF_ACCEL              0.03f /* % per loop (2 ms) */
-#define LF_DECEL              0.25f /* % per loop: 45 -> 30 in 0.12 s */
+#define LF_SPRINT_ACCEL       0.05f /* % per loop above LF_BASE_SPEED: 18 -> 30 in ~0.5 s */
+#define LF_DECEL              0.25f /* % per loop: 30 -> 18 in ~0.1 s */
 #define LF_STRAIGHT_BLANK_MS  200   /* after driving straight through a known junction, ignore it */
-/* 1: try 2 drives straight through junctions the plan says to pass, without creeping.
-   0: try 2 handles every junction exactly like try 1 (creep, then go), only the choice differs. */
-#define LF_REPLAY_STRAIGHT_THROUGH 0
+/* 1: the speedster drives straight through junctions the route says to pass, without the
+   creep (only when every branch it sees is one the explorer saw there). */
+#define LF_SPEEDSTER_STRAIGHT_THROUGH 1
+/* Speedster turns on the route: a smooth arc, no stop (the explorer spins in place).
+   Inner wheel slow, outer fast, until the new line reaches the 2nd sensor on that side;
+   then the PID pulls it to the centre.                                           [CALIBRATE] */
+#define LF_ARC_INNER          0     /* % inner wheel */
+#define LF_ARC_OUTER          26    /* % outer wheel (motors stall below ~20) */
+#define LF_ARC_TIMEOUT_MS     1500  /* no line by then: stop and spin in place instead */
+/* the line ends under the bar with a route corner due: arc toward it, but only after this
+   part of the expected segment time (an earlier loss is a wobble: explorer rules) */
+#define LF_ROUTE_CORNER_FRAC  0.5f
 #define LF_START_DELAY_MS     1000  /* after pressing SW2 */
 #define LF_TELEMETRY_MS       200   /* print period when DEBUG_PRINT */
 

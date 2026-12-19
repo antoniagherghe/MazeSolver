@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Draw the course the car recorded on try 1.
+"""Draw the course the explorer (SW2) recorded, the speedster route and the stored runs.
 
 The car prints its stored course at start-up when a debugger is connected:
     #COURSE BEGIN
     #COURSE RAW <n>        then n lines: E <idx> <J|C|D|F|X> <turn L/S/R/B> <exits LSR> <segMs>
-    #COURSE PLAN <n>       same format (route for try 2, dead ends removed)
+    #COURSE PLAN <n>       same format (the speedster route, dead ends removed)
     #COURSE END
 Copy the IDE Console text into a file and run:
     python3 tools/course_map.py console.txt -o course_map.html
@@ -21,8 +21,15 @@ def parse(text):
     recs, cur = {}, None
     for line in text.splitlines():
         line = line.strip()
+        m = re.match(r'#COURSE RUN (\d+) (\d+) (explorer|speedster) (\d+)', line)
+        if m:                           # a stored run: listed with its time, not drawn
+            cur = ('RUN', int(m.group(1)))
+            recs.setdefault('RUNS', []).append(dict(seq=int(m.group(1)), who=m.group(3),
+                                                    ms=int(m.group(4)), ev=[]))
+            recs[cur] = recs['RUNS'][-1]['ev']
+            continue
         if line.startswith('#COURSE') and not re.match(r'#COURSE (RAW|PLAN) ', line):
-            cur = None                  # BEGIN / END / older runs ("RUN n"): not drawn
+            cur = None                  # BEGIN / END / runs from older tools: not drawn
             continue
         m = re.match(r'#COURSE (RAW|PLAN) (\S+)', line)
         if m:
@@ -52,7 +59,7 @@ def walk(events, ms_per_unit=10.0):
 def svg(recs):
     raw, plan = recs.get('RAW'), recs.get('PLAN')
     if not raw:
-        return '<p>No raw recording stored on the car (run try 1 first).</p>'
+        return '<p>No explorer run stored on the car (run the explorer, SW2, first).</p>'
     rpts, rnodes = walk(raw)
     ppts, pnodes = walk(plan) if plan else ([], [])
     allp = rpts + ppts
@@ -98,7 +105,7 @@ def table(recs):
     for name in ('RAW', 'PLAN'):
         ev = recs.get(name)
         if not ev: continue
-        rows.append(f'<h3>{"Try 1 recording" if name == "RAW" else "Try 2 route"}</h3><table><tr><th>#</th><th>what</th><th>turn</th><th>exits seen</th><th>driving time before</th><th>spin</th></tr>')
+        rows.append(f'<h3>{"Explorer recording" if name == "RAW" else "Speedster route"}</h3><table><tr><th>#</th><th>what</th><th>turn</th><th>exits seen</th><th>driving time before</th><th>spin</th></tr>')
         for e in ev:
             spin = f'{e["spin"]} ms' if e.get('spin') else ''
             rows.append(f'<tr><td>{e["i"]}</td><td>{KIND[e["t"]]}</td><td>{e["turn"] if e["t"] in "JCD" else ""}</td><td>{"".join(sorted(e["ex"], key="LSR".index))}</td><td>{e["ms"]} ms</td><td>{spin}</td></tr>')
@@ -106,15 +113,39 @@ def table(recs):
     return '\n'.join(rows)
 
 def summary(recs):
-    """one line: what try 1 found"""
+    """one line: what the explorer found"""
     raw, plan = recs.get('RAW') or [], recs.get('PLAN') or []
     count = lambda t: sum(1 for e in raw if e['t'] == t)
     end = {'F': 'reached the finish', 'X': 'stopped before the finish'}.get(raw[-1]['t'], '') if raw else ''
     if not raw:
-        return 'No try-1 recording stored on the car.'
+        return 'No explorer run stored on the car.'
     secs = sum(e['ms'] for e in raw) / 1000
-    return (f'Try 1: {len(raw)} events, {count("J")} junctions, {count("C")} corners, {count("D")} dead ends, '
-            f'{end}, {secs:.1f} s of driving. Route for try 2: {len(plan)} events.')
+    return (f'Explorer: {len(raw)} events, {count("J")} junctions, {count("C")} corners, {count("D")} dead ends, '
+            f'{end}, {secs:.1f} s of driving. Route for the speedster: {len(plan)} events.')
+
+
+def run_rows(recs):
+    """(run, who, result, time) for every stored run, newest first"""
+    rows = []
+    for r in recs.get('RUNS') or []:
+        ev = r['ev']
+        result = {'F': 'finish', 'X': 'stopped'}.get(ev[-1]['t'], '?') if ev else '?'
+        secs = (f'{r["ms"] / 1000:.2f} s' if r['ms'] else
+                f'~{sum(e["ms"] for e in ev) / 1000:.1f} s driving (no run time stored)')
+        rows.append((r['seq'], r['who'], result, secs))
+    return rows
+
+
+def runs_table(recs):
+    rows = run_rows(recs)
+    if not rows:
+        return ''
+    out = ['<h3>Runs stored on the car (newest first)</h3><table><tr><th>run</th><th>who</th><th>result</th><th>time</th></tr>']
+    for seq, who, result, secs in rows:
+        style = ' style="color:#8250df;font-weight:600"' if who == 'speedster' else ''
+        out.append(f'<tr><td>{seq}</td><td{style}>{who}</td><td>{result}</td><td>{secs}</td></tr>')
+    out.append('</table>')
+    return '\n'.join(out)
 
 
 def page(recs, subtitle=''):
@@ -123,12 +154,13 @@ def page(recs, subtitle=''):
     return f'''<!DOCTYPE html><html><head><meta charset="utf-8"><title>Course map</title>
 <style>body{{font-family:system-ui,sans-serif;margin:24px;color:#1f2328}} table{{border-collapse:collapse;margin-bottom:16px}}
 td,th{{border:1px solid #d0d7de;padding:4px 10px;text-align:left}} .k span{{display:inline-block;margin-right:18px}}</style></head><body>
-<h2>Course map (recorded on try 1)</h2>
+<h2>Course map (recorded by the explorer)</h2>
 {sub}<p><b>{html.escape(summary(recs))}</b></p>
 <p class="k"><span>&#9679; <b style="color:#0969da">start</b></span><span><b style="color:#bf8700">&#9679; junction</b></span>
 <span><b style="color:#6e7781">&#9679; corner</b></span><span><b style="color:#cf222e">&#9679; dead end</b></span>
-<span><b style="color:#1a7f37">green line = route for try 2</b></span><span style="color:#999">grey = driven on try 1, dashed = branch not taken</span></p>
+<span><b style="color:#1a7f37">green line = speedster route</b></span><span style="color:#999">grey = driven by the explorer, dashed = branch not taken</span></p>
 {svg(recs)}
+{runs_table(recs)}
 {table(recs)}
 </body></html>'''
 
