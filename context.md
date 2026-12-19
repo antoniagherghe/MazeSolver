@@ -142,6 +142,18 @@ If there's no point B -> bar too high / IR LEDs unpowered.
 6. Nice-to-have: UART console instead of semihosting (FC4 on P1_8/P1_9 must be muxed), 20 kHz PWM,
    sensor self-check at startup.
 
+## 8b. Update 19 Dec 17:30
+- User reports: the sensor bar has **16 sensors in two rows** (so both S0x and S1x are probably real),
+  IR LEDs did NOT glow on a phone camera that sees a TV remote -> most likely battery/S1 was off during
+  earlier tests (sensors are powered only from the battery). Sensor connector (J1 vs J7/J8) still unknown.
+- Added `source/sensor_adc.c` + ADC view in CALIB mode (SW3). ADC channels: S00 ADC0_B23, S01 ADC0_A18,
+  S03 ADC0_B22, S04 ADC1_A23, S05 ADC0_B21, S06 ADC0_A4, S07 ADC0_B4, S14 ADC1_A21, S16 ADC0_B5.
+  S02, S10-S13, S15, S17 have no ADC. 12-bit, VDDA reference, no ADC self-calibration.
+  The pins are comparator outputs, so this only shows ~0/~4095. Real sensor voltages = LM339 inputs
+  (pins 4/5, 6/7, 8/9, 10/11 of U4-U7), measured with a multimeter; pot threshold = midpoint between
+  the worst white and worst black reading of its row.
+- Compile-checked with clang (thumbv8m, project headers); not yet run on hardware.
+
 ## 9. Open questions for the user
 - Line width, typical junction spacing, finish rectangle size (unanswered).
 - Can try 1 continue after touching the finish? (decides `MZ_EXPLORE_AFTER_GOAL`)

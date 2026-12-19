@@ -92,7 +92,7 @@ Set `APP_MODE` in `include/Config.h`, then build and debug:
 | `APP_MODE` | What it does |
 |---|---|
 | `APP_MODE_HWTEST` | Red LED blinks, prints both sensor groups, SW2 runs a 7-step motor test (lift the wheels!) |
-| `APP_MODE_CALIB` | Guided sensor calibration (white, black, slide; SW2 for each step), then a raw live view for tuning RV1/RV2. Prints the `SENSOR_*` lines for `Config.h` |
+| `APP_MODE_CALIB` | Live view of both sensor groups for tuning RV1/RV2. SW2 = one-sweep auto-detect that prints the `SENSOR_*` lines for `Config.h`. SW3 = ADC view: the 10 sensor pins that have an ADC channel as 0..4095 (SW2 there = min/max). These pins are LM339 outputs, so expect ~0 or ~4095; the real sensor voltage is only on the LM339 inputs (multimeter) |
 | `APP_MODE_LINEFOLLOW` | PD line follower. SW2 starts and stops it |
 | `APP_MODE_MAZE` | SW2 = try 1 (learn the maze, store the shortest path), SW3 = try 2 (fast replay) |
 
@@ -130,6 +130,7 @@ source/main.c        Init, then runs the mode chosen by APP_MODE
 source/board_io.c    Millis(), red LED, SW2/SW3, sensor reading, Motors_Set(left, right)
 source/hw_test.c     Hardware test mode
 source/calib.c       Sensor calibration mode
+source/sensor_adc.c  Register-level LPADC readout of the sensor pins (ADC view)
 source/line_follow.c PD line follower
 source/maze_run.c    Maze runner: junction detection, turns, try 1 / try 2
 source/maze_solver.c Maze logic (no hardware): mapping with loops, Dijkstra plan

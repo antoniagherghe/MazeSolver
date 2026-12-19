@@ -10,6 +10,8 @@
  *     shows "seen both" = 1 and nothing flickers while the car is still.
  *     Red LED on = group S1x shows a mix of values.
  *
+ *   SW3 -> ADC VIEW (SensorAdc_View): pin voltages as 0..4095, SW3 again to come back.
+ *
  *   SW2 -> SWEEP
  *     Put the car on white, slowly slide a black line under the bar from the car's LEFT
  *     to its RIGHT, then press SW2 again.
@@ -19,6 +21,7 @@
  * Works on raw GPIO, independent of the SENSOR_* settings.
  */
 #include "calib.h"
+#include "sensor_adc.h"
 #include "board_io.h"
 #include "Config.h"
 #include "fsl_debug_console.h"
@@ -50,7 +53,8 @@ static void print_help(void)
     PRINTF("Index 0..7 left to right, '#' = pin 1, '.' = pin 0.\r\n");
     PRINTF("1) Tune RV1/RV2 until every sensor of the bar shows 'seen both' = 1\r\n");
     PRINTF("   and the readings are steady when the car is still.\r\n");
-    PRINTF("2) Press SW2, slide a black line LEFT -> RIGHT under the bar, press SW2 again.\r\n\r\n");
+    PRINTF("2) Press SW2, slide a black line LEFT -> RIGHT under the bar, press SW2 again.\r\n");
+    PRINTF("SW3 = ADC view of the pins (0..4095), SW3 again to come back.\r\n\r\n");
 }
 
 /* ---------- sweep: returns after the second SW2 press ---------- */
@@ -171,6 +175,11 @@ void Calib_Run(void)
         }
 
         LedRed_Set(v[1] != 0x00U && v[1] != 0xFFU);
+
+        if (Sw3_WasPressed()) {
+            SensorAdc_View();
+            last[0] = last[1] = 0xA5;
+        }
 
         if (Sw2_WasPressed()) {
             sweep();
