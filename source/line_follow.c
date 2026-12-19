@@ -281,7 +281,7 @@ void LineFollow_Run(void)
             bool centred = offC <= (float)LF_JUNC_MAX_OFF;
             if ((int32_t)(now - blankUntil) < 0) { jl = false; jr = false; }
             if (((jl || jr) && centred) || (n == validCount && (int32_t)(now - blankUntil) >= 0)) juncCount++; else juncCount = 0;
-            if (juncCount >= LF_JUNC_CONFIRM && mode == LFM_REPLAY && planIdx < s_plan.count) {
+            if (LF_REPLAY_STRAIGHT_THROUGH && juncCount >= LF_JUNC_CONFIRM && mode == LFM_REPLAY && planIdx < s_plan.count) {
                 /* replay: a junction the plan says to go straight through -> no stopping */
                 uint16_t q = planIdx;
                 while (q < s_plan.count && s_plan.ev[q].type == EV_CORNER) q++;

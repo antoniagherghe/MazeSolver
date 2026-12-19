@@ -71,8 +71,8 @@
    Sensors 2-3 are ignored, so the bar centre (0) is next to a blind spot. 1000 = between
    the working sensors 4 and 5: a centred wide line covers both and reads exactly 1000. */
 #define LF_TARGET_POS         1000
-#define LF_BASE_SPEED         30    /* % on straights (25 did not move the car on the floor) */
-#define LF_MAX_SPEED          70    /* % clamp per wheel */
+#define LF_BASE_SPEED         22    /* % on straights: slow and steady for now (was 30) */
+#define LF_MAX_SPEED          40    /* % clamp per wheel: no hard steering jerks (was 70) */
 #define LF_KP                 11.0f  /* % per 1000 units of position error */
 #define LF_KI                 2.0f  /* % per 1000 units of (error x seconds) */
 #define LF_I_LIMIT            3000.0f /* clamp of the integral (error x seconds), anti-windup */
@@ -80,33 +80,33 @@
 #define LF_D_WINDOW           10    /* D is measured over this many loops (20 ms): smooth steps */
 /* Curves: slow down when the line is off-centre. At the edge (|pos| = 3500) the
    base speed drops by LF_CURVE_SLOW, never below LF_MIN_SPEED. */
-#define LF_CURVE_SLOW         14    /* % */
-#define LF_MIN_SPEED          20    /* % */
+#define LF_CURVE_SLOW         6     /* % (was 14) */
+#define LF_MIN_SPEED          16    /* % (was 20) */
 /* Junctions (left priority): branch seen for LF_JUNC_CONFIRM loops -> keep driving
    straight LF_INCH_MS (noting the branches), then turn.                            [CALIBRATE] */
 #define LF_JUNC_CONFIRM       5     /* loops (2 ms each) */
 /* A junction only counts if the line was centred just before (smoothed distance from
    LF_TARGET_POS below this), so a wobble is not taken for a junction. */
 #define LF_JUNC_MAX_OFF       1300
-#define LF_INCH_SPEED         30    /* % straight across the junction (same as LF_BASE_SPEED: no slow-down) */
+#define LF_INCH_SPEED         18    /* % creeping across a junction: slower than driving (was 30) */
 /* How long to drive on after the junction is seen before starting the arc.
    Turn starts too early (cuts the corner, line found late) -> raise.
    Turn starts too late (overshoots, wide turn) -> lower.                        [CALIBRATE] */
-#define LF_INCH_MS            120
+#define LF_INCH_MS            160   /* longer, because the creep is slower (was 120 at speed 30) */
 /* Left/right turn: arc with the inner wheel at LF_ARC_INNER and the outer at LF_ARC_OUTER.
    Inner 0 = pivot around the inner wheel. A small negative inner gives a tighter turn. */
-#define LF_ARC_OUTER          45    /* % */
+#define LF_ARC_OUTER          30    /* % slow, controlled 90-degree turn (was 45) */
 #define LF_ARC_INNER          0     /* % */
 /* U-turn and lost-line recovery: slow, stable spin in place.
    Stop first (no momentum), spin with both wheels, stop on the line, settle, go on. */
 #define LF_SPIN_BRAKE_MS      80    /* brake this long, then coast ... */
-#define LF_SPIN_STOP_MS       300   /* ... until the car has fully stopped */
-#define LF_SPIN_SPEED         15    /* % per wheel (one forward, one back); slow = stable */
+#define LF_SPIN_STOP_MS       500   /* ... until the car has fully stopped (was 300) */
+#define LF_SPIN_SPEED         13    /* % per wheel (one forward, one back); slow = stable (was 15) */
 #define LF_UTURN_DIR          1     /* U-turn direction: 1 = right (best in the spin test), -1 = left */
-#define LF_SPIN_RAMP_MS       200   /* start at half speed, reach LF_SPIN_SPEED after this */
-#define LF_SPIN_SETTLE_MS     200   /* stand still on the line before following again */
+#define LF_SPIN_RAMP_MS       400   /* start at half speed, reach LF_SPIN_SPEED after this (was 200) */
+#define LF_SPIN_SETTLE_MS     400   /* stand still on the line before following again (was 200) */
 #define LF_TURN_MIN_MS        80    /* turn at least this long before looking for the new line */
-#define LF_TURN_TIMEOUT_MS    3000  /* stop if no line found (a U-turn fits) */
+#define LF_TURN_TIMEOUT_MS    7000  /* stop if no line found (a slow U-turn fits) */
 /* Line lost while running: lost at the edge (|pos| >= LF_CORNER_POS) = abrupt curve,
    spin toward it; lost near the centre = dead end, U-turn. */
 #define LF_CORNER_POS         2500
@@ -121,11 +121,14 @@
    COURSE MEMORY: SW2 = try 1 (learn, left priority, records the course and saves the
    shortest route to flash), SW3 = try 2 (replay the route, faster on straights).
    ========================================================== */
-#define LF_FAST_SPEED         45    /* % on straights in try 2                         [CALIBRATE] */
+#define LF_FAST_SPEED         22    /* % on straights in try 2: same as LF_BASE_SPEED for now (no sprint) [CALIBRATE] */
 #define LF_SPRINT_FRAC        0.6f  /* sprint this part of a known segment, then slow   [CALIBRATE] */
 #define LF_ACCEL              0.15f /* % per loop (2 ms): 0 -> 45 in 0.6 s */
 #define LF_DECEL              0.25f /* % per loop: 45 -> 30 in 0.12 s */
 #define LF_STRAIGHT_BLANK_MS  200   /* after driving straight through a known junction, ignore it */
+/* 1: try 2 drives straight through junctions the plan says to pass, without creeping.
+   0: try 2 handles every junction exactly like try 1 (creep, then go), only the choice differs. */
+#define LF_REPLAY_STRAIGHT_THROUGH 0
 #define LF_START_DELAY_MS     1000  /* after pressing SW2 */
 #define LF_TELEMETRY_MS       200   /* print period when DEBUG_PRINT */
 
