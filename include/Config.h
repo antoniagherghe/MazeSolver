@@ -88,6 +88,10 @@
 /* A junction only counts if the line was centred just before (smoothed distance from
    LF_TARGET_POS below this), so a wobble is not taken for a junction. */
 #define LF_JUNC_MAX_OFF       1300
+/* After a turn the bar crosses the line at an angle and can see black everywhere for a
+   moment. No junction checks for this long after a turn (try 1 on the mat saw 3 false
+   junctions 36-96 ms after real turns). */
+#define LF_TURN_BLANK_MS      500
 #define LF_INCH_SPEED         16    /* % creeping across a junction */
 /* How long to drive on after the junction is seen before starting the arc.
    Turn starts too early (cuts the corner, line found late) -> raise.

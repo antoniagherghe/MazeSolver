@@ -173,6 +173,7 @@ void LineFollow_Run(void)
     uint32_t tSeg = 0;              /* start of the current segment (left the last event) */
     uint16_t planIdx = 0;           /* replay: next plan event */
     uint32_t blankUntil = 0;        /* replay: ignore junctions until then (straight through) */
+    uint32_t turnBlankUntil = 0;    /* no junction checks until then (just finished a turn) */
     float baseCmd = (float)LF_BASE_SPEED;  /* replay: smoothed base speed */
     bool saveOk = false;
     char choice = 'S';
@@ -315,7 +316,14 @@ void LineFollow_Run(void)
             if (offC < 0.0f) offC = -offC;
             bool centred = offC <= (float)LF_JUNC_MAX_OFF;
             if ((int32_t)(now - blankUntil) < 0) { jl = false; jr = false; }
-            if (((jl || jr) && centred) || (n == validCount && (int32_t)(now - blankUntil) >= 0)) juncCount++; else juncCount = 0;
+            /* right after a turn the bar crosses the line at an angle and can see black on
+               many sensors: no junction checks until LF_TURN_BLANK_MS after a turn, and an
+               all-black reading only counts when the line was centred before it */
+            bool afterTurn = (int32_t)(now - turnBlankUntil) < 0;
+            if (!afterTurn && centred && (jl || jr || (n == validCount && (int32_t)(now - blankUntil) >= 0)))
+                juncCount++;
+            else
+                juncCount = 0;
             if (LF_REPLAY_STRAIGHT_THROUGH && juncCount >= LF_JUNC_CONFIRM && mode == LFM_REPLAY && planIdx < s_plan.count) {
                 /* replay: a junction the plan says to go straight through -> no stopping */
                 uint16_t q = planIdx;
@@ -459,6 +467,7 @@ void LineFollow_Run(void)
                 st = ST_RUN; tSeen = now; fresh = true; integ = 0.0f; juncCount = 0;
                 lastPos = pos; posAvg = (float)pos;
                 tSeg = now; baseCmd = (float)LF_BASE_SPEED;
+                turnBlankUntil = now + LF_TURN_BLANK_MS;
 #if DEBUG_PRINT
                 PRINTF("  turn done S="); PrintBits(bits); PRINTF("\r\n");
 #endif
@@ -509,6 +518,7 @@ void LineFollow_Run(void)
             if (tp >= LF_SPIN_SETTLE_MS) {
                 st = ST_RUN; tSeen = now; fresh = true; integ = 0.0f; juncCount = 0;
                 tSeg = now; baseCmd = (float)LF_BASE_SPEED;
+                turnBlankUntil = now + LF_TURN_BLANK_MS;
                 if (n > 0U) { lastPos = pos; posAvg = (float)pos; } else { lastPos = LF_TARGET_POS; posAvg = (float)LF_TARGET_POS; }
             }
             continue;
