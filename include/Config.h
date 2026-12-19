@@ -13,7 +13,7 @@
 
 /* Debug prints go through semihosting (IDE Console, only while
    debugging). They are slow, keep them rare. 0 = off. */
-#define DEBUG_PRINT           1
+#define DEBUG_PRINT           0
 
 /* ==========================================================
    SENSORS (fill these in after the HW test)
