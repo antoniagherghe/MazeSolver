@@ -10,6 +10,8 @@
  * 15 left corner hidden by the after-turn blank: the line ends, the left spin finds it = CORNER
  * 16 right corner missed: right branch seen just before the loss -> spin RIGHT = CORNER
  * 17 skewed junction: left branch only during the confirm samples, gone at the creep -> LEFT
+ * 18 T junction, straight hidden in the blind gap: the left spin catches it after ~60 ms
+ *    -> recorded as STRAIGHT (the car did not really turn)
  * 14 crossroads, spin left: a 4 ms white blip while still on the straight line must not
  *    end the turn there (it must leave the old line, then find the left branch)
  * Turns are a spin in place (L = -R): the scripts start their "turning" timeline at the
@@ -77,6 +79,10 @@ uint8_t Sensors_ReadLine(void){
   else if (scen==17){ /* skewed junction: left branch shows for 12 ms first, then only the right */
     if (ms<2000) b=C; else if (ms<2012) b=0x31; else if (ms<2040) b=0xB0; else if (phase==0 && L==R) b=C;
     else { if(!phase){phase=1;tPhase=ms;} uint32_t d=ms-tPhase; b = d<60?C: d<100?0x60: d<120?0xC0: d<300?0: d<320?0x01: d<340?0x03: C; }
+  }
+  else if (scen==18){ /* T (left + right), no straight seen; the spin catches a line at once */
+    if (ms<2000) b=C; else if (ms<2030) b=0xF3; else if (phase==0 && !(L<0 && R>0)) b=0;
+    else { if(!phase){phase=1;tPhase=ms;} uint32_t d=ms-tPhase; b = d<60?0: C; }
   }
   else if (scen==14){ /* crossroads, then a noise blip at the start of the left spin */
     if (ms<2000) b=C; else if (ms<2030) b=0xF3; else if (phase==0 && !(L<0 && R>0)) b=C;

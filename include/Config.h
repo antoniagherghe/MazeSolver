@@ -145,10 +145,10 @@
    below LF_LOST_DRIFT_FRAC = the line had only drifted (nothing recorded),
    below LF_LOST_CORNER_FRAC = a corner (the bar finds it before 90 degrees),
    above = a dead end (the line it came on, at 180 degrees).                              */
-#define LF_SPIN_90_MS         1000  /* [CALIBRATE] first guess; read real values from the course readout */
+#define LF_SPIN_90_MS         500   /* measured on the mat 2026-12-19: left 90 deg 464-560 ms (was a 1000 guess) */
 #define LF_SPIN_90_MIN_MS     200   /* junction spin times outside this range are not learned */
 #define LF_SPIN_90_MAX_MS     4000
-#define LF_LOST_DRIFT_FRAC    0.35f
+#define LF_LOST_DRIFT_FRAC    0.35f /* also: a junction turn this short really went straight */
 #define LF_LOST_CORNER_FRAC   1.5f
 /* A branch pattern (outer sensor + centre) seen this long before the line ended = a corner
    on that side, whatever the spin time. A right one (and no left) makes the spin go right. */

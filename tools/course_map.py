@@ -29,11 +29,11 @@ def parse(text):
             cur = m.group(1); recs[cur] = [] if m.group(2) != 'none' else None
             if recs[cur] is None: cur = None
             continue
-        m = re.match(r'E (\d+) ([JCDFX]) ([LSRB]) ([L-])([S-])([R-]) (\d+)', line)
+        m = re.match(r'E (\d+) ([JCDFX]) ([LSRB]) ([L-])([S-])([R-]) (\d+)(?: (\d+))?', line)
         if m and cur:
             recs[cur].append(dict(i=int(m.group(1)), t=m.group(2), turn=m.group(3),
                                   ex={k for k in (m.group(4), m.group(5), m.group(6)) if k != '-'},
-                                  ms=int(m.group(7))))
+                                  ms=int(m.group(7)), spin=int(m.group(8)) if m.group(8) else None))
     return recs
 
 def walk(events, ms_per_unit=10.0):
@@ -98,28 +98,47 @@ def table(recs):
     for name in ('RAW', 'PLAN'):
         ev = recs.get(name)
         if not ev: continue
-        rows.append(f'<h3>{"Try 1 recording" if name == "RAW" else "Try 2 route"}</h3><table><tr><th>#</th><th>what</th><th>turn</th><th>exits seen</th><th>driving time before</th></tr>')
+        rows.append(f'<h3>{"Try 1 recording" if name == "RAW" else "Try 2 route"}</h3><table><tr><th>#</th><th>what</th><th>turn</th><th>exits seen</th><th>driving time before</th><th>spin</th></tr>')
         for e in ev:
-            rows.append(f'<tr><td>{e["i"]}</td><td>{KIND[e["t"]]}</td><td>{e["turn"] if e["t"] in "JCD" else ""}</td><td>{"".join(sorted(e["ex"], key="LSR".index))}</td><td>{e["ms"]} ms</td></tr>')
+            spin = f'{e["spin"]} ms' if e.get('spin') else ''
+            rows.append(f'<tr><td>{e["i"]}</td><td>{KIND[e["t"]]}</td><td>{e["turn"] if e["t"] in "JCD" else ""}</td><td>{"".join(sorted(e["ex"], key="LSR".index))}</td><td>{e["ms"]} ms</td><td>{spin}</td></tr>')
         rows.append('</table>')
     return '\n'.join(rows)
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('console'); ap.add_argument('-o', '--out', default='course_map.html')
-    a = ap.parse_args()
-    recs = parse(open(a.console, encoding='utf-8', errors='replace').read())
-    page = f'''<!DOCTYPE html><html><head><meta charset="utf-8"><title>Course map</title>
+def summary(recs):
+    """one line: what try 1 found"""
+    raw, plan = recs.get('RAW') or [], recs.get('PLAN') or []
+    count = lambda t: sum(1 for e in raw if e['t'] == t)
+    end = {'F': 'reached the finish', 'X': 'stopped before the finish'}.get(raw[-1]['t'], '') if raw else ''
+    if not raw:
+        return 'No try-1 recording stored on the car.'
+    secs = sum(e['ms'] for e in raw) / 1000
+    return (f'Try 1: {len(raw)} events, {count("J")} junctions, {count("C")} corners, {count("D")} dead ends, '
+            f'{end}, {secs:.1f} s of driving. Route for try 2: {len(plan)} events.')
+
+
+def page(recs, subtitle=''):
+    """the whole HTML page for parsed records"""
+    sub = f'<p style="color:#57606a">{html.escape(subtitle)}</p>' if subtitle else ''
+    return f'''<!DOCTYPE html><html><head><meta charset="utf-8"><title>Course map</title>
 <style>body{{font-family:system-ui,sans-serif;margin:24px;color:#1f2328}} table{{border-collapse:collapse;margin-bottom:16px}}
 td,th{{border:1px solid #d0d7de;padding:4px 10px;text-align:left}} .k span{{display:inline-block;margin-right:18px}}</style></head><body>
 <h2>Course map (recorded on try 1)</h2>
+{sub}<p><b>{html.escape(summary(recs))}</b></p>
 <p class="k"><span>&#9679; <b style="color:#0969da">start</b></span><span><b style="color:#bf8700">&#9679; junction</b></span>
 <span><b style="color:#6e7781">&#9679; corner</b></span><span><b style="color:#cf222e">&#9679; dead end</b></span>
 <span><b style="color:#1a7f37">green line = route for try 2</b></span><span style="color:#999">grey = driven on try 1, dashed = branch not taken</span></p>
 {svg(recs)}
 {table(recs)}
 </body></html>'''
-    open(a.out, 'w', encoding='utf-8').write(page)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('console'); ap.add_argument('-o', '--out', default='course_map.html')
+    a = ap.parse_args()
+    recs = parse(open(a.console, encoding='utf-8', errors='replace').read())
+    open(a.out, 'w', encoding='utf-8').write(page(recs))
     print('wrote', a.out)
 
 if __name__ == '__main__':

@@ -277,6 +277,23 @@ static void note_spin(crs_plan_t *p, uint32_t spinMs)
     p->ev[p->count - 1U].spinMs = (uint16_t)((spinMs > 65535U) ? 65535U : spinMs);
 }
 
+/* A junction/corner turn whose spin found a line almost at once did not turn: the line
+   straight ahead was hidden in the blind gap (sensors 2-3) and the spin caught it. Record
+   what the car really did (straight on), or the try-2 route is wrong at that junction
+   (mat, course 2026-12-19c, event 8: "left" in 80 ms). */
+static void note_real_turn(crs_plan_t *p, uint32_t spinMs)
+{
+    if (p->count == 0U) return;
+    crs_event_t *e = &p->ev[p->count - 1U];
+    if ((e->type != EV_JUNC && e->type != EV_CORNER) || (e->turn != 'L' && e->turn != 'R')) return;
+    if ((float)spinMs >= LF_LOST_DRIFT_FRAC * (float)s_t90) return;
+    e->turn = 'S';
+    e->exits |= EX_S;
+#if DEBUG_PRINT
+    PRINTF("  spin %u ms: recorded as STRAIGHT\r\n", (unsigned)spinMs);
+#endif
+}
+
 #if DEBUG_PRINT
 static void print_plan(const crs_plan_t *p)
 {
@@ -597,7 +614,10 @@ void LineFollow_Run(void)
                         planIdx++;
                     }
                 } else {
-                    if (mode == LFM_LEARN) note_spin(&s_rec, spin.spinMs);
+                    if (mode == LFM_LEARN) {
+                        note_spin(&s_rec, spin.spinMs);
+                        if (spin.reason == SPIN_FOR_JUNCTION) note_real_turn(&s_rec, spin.spinMs);
+                    }
                     if (spin.reason == SPIN_FOR_JUNCTION && choice == 'L') learn_t90(spin.spinMs);
                 }
                 st = ST_RUN; tSeen = now; pid_reset(&pid); juncCount = 0;
