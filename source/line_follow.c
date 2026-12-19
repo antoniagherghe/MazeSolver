@@ -1,24 +1,31 @@
-/* PD line follower for 8 digital sensors.
- *  - Press SW2 to start (LED blinks fast during the start delay), press again to stop.
+/* PID line follower with left-priority junctions, for 8 digital sensors.
+ *
+ *  - SW2 starts (LED blinks fast during the start delay) and stops.
  *  - Line position: average of active sensors, -3500 (left) .. +3500 (right).
- *  - PID steering: P + I (clamped, reset when the line is lost) + D.
- *  - Finish: all sensors black for LF_FINISH_MS -> stop (LED stays on). SW2 starts again.
- *  - Slows down in curves (LF_CURVE_SLOW, LF_MIN_SPEED).
- *  - Line lost: spin in place toward the side it was last seen until a sensor sees it.
- *    Lost at the edge (|pos| >= LF_CORNER_POS) = 90-degree corner / abrupt curve,
- *    lost near the centre = dead end (the spin turns ~180 degrees). Stop after
- *    LF_LOST_TIMEOUT_MS.
+ *  - PID steering: P + I (clamped, reset when the line is lost) + D. Slower in curves.
+ *  - Junction: a branch on the left (sensors 0-1) or right (6-7) while the centre still
+ *    sees the line, or all sensors black. The car creeps forward LF_INCH_MS so the wheels
+ *    are over the junction, remembering which branches it saw, then takes:
+ *      LEFT if there was one, else STRAIGHT if the line goes on, else RIGHT, else U-turn.
+ *    A 90-degree corner is a junction with one branch.
+ *  - Finish: all sensors black for LF_FINISH_MS (also while creeping) -> stop, LED on.
+ *  - Line lost while running: lost at the edge = abrupt curve, spin toward it;
+ *    lost near the centre = dead end, U-turn (spin left until the line is found).
  *  - Ignored sensors (SENSOR_IGNORE_RAW) leave a gap: if the line vanishes right after it was
- *    seen next to the gap, it is assumed to be inside the gap.
- *  - While idle, prints the sensors and the line position (negative = left) when they change,
- *    so the left/right order can be checked before driving.
+ *    seen next to the gap it is assumed to be inside it, but only for LF_GAP_MS.
+ *  - While idle (DEBUG_PRINT) the sensors and position are printed when they change.
  */
 #include "line_follow.h"
 #include "board_io.h"
 #include "Config.h"
 #include "fsl_debug_console.h"
 
-typedef enum { ST_IDLE, ST_ARMING, ST_RUN, ST_LOST, ST_DONE } lf_state_t;
+typedef enum { ST_IDLE, ST_ARMING, ST_RUN, ST_JUNCTION, ST_TURN, ST_DONE } lf_state_t;
+
+#define LEFT_EDGE   0x03U   /* positions 0-1 (line order, 0 = left) */
+#define RIGHT_EDGE  0xC0U   /* positions 6-7 */
+#define CENTER_ALL  0x3CU   /* positions 2-5 */
+#define CENTER_CORE 0x18U   /* positions 3-4 */
 
 static int16_t clamp16(int32_t v, int16_t lo, int16_t hi)
 {
@@ -61,29 +68,47 @@ static bool gap_info(int32_t *center, int32_t *reach)
     return true;
 }
 
+static void stop_motors(void)
+{
+    Motors_Brake(); DelayMs(150); Motors_Stop();
+}
+
 void LineFollow_Run(void)
 {
     lf_state_t st = ST_IDLE;
     uint32_t tLoop = 0, tState = 0, tSeen = 0, tPrint = 0, tLed = 0;
-    int32_t err = 0, prevErr = 0, lastSide = 0;
-    float integ = 0.0f;
-    bool corner = false;
-    bool fresh = true;     /* first sample after start or after the line was lost */
-    uint32_t tAllBlack = 0;
-    bool allBlack = false;
+    int32_t err = 0, prevErr = 0, lastPos = 0;
     int16_t l = 0, r = 0;
-    int32_t lastPos = 0;
-    uint8_t validCount = 0, validMask = Sensors_ValidMask();
+    float integ = 0.0f;
+    bool fresh = true;              /* first sample after (re)acquiring: no D kick */
+
+    uint8_t validMask = Sensors_ValidMask();
+    uint8_t validCount = 0;
     for (uint8_t i = 0; i < 8U; i++) if (validMask & (1U << i)) validCount++;
+    const uint8_t leftEdge   = (uint8_t)(LEFT_EDGE & validMask);
+    const uint8_t rightEdge  = (uint8_t)(RIGHT_EDGE & validMask);
+    const uint8_t centerAll  = (uint8_t)(CENTER_ALL & validMask);
+    const uint8_t centerCore = (uint8_t)((CENTER_CORE & validMask) ? (CENTER_CORE & validMask) : centerAll);
     int32_t gapCenter = 0, gapReach = 0;
     bool hasGap = gap_info(&gapCenter, &gapReach);
+
+    /* junction / turn bookkeeping */
+    uint8_t juncCount = 0;          /* consecutive samples that look like a junction */
+    bool seenLeft = false, seenRight = false;
+    bool allBlack = false;
+    uint32_t tAllBlack = 0;
+    int32_t turnDir = 0;            /* -1 left, +1 right */
+    bool turnNeedClear = false;     /* first leave the current line */
+    uint32_t tClear = 0;
+    const char *why = "";
+
     uint8_t idleLast = 0xA5U;
     uint32_t tIdle = 0;
-    (void)idleLast; (void)tIdle; (void)corner;   /* only used with DEBUG_PRINT */
+    (void)idleLast; (void)tIdle; (void)why;   /* only used with DEBUG_PRINT */
 
     Motors_Stop();
 #if DEBUG_PRINT
-    PRINTF("\r\n=== LINE FOLLOW ===\r\nPress SW2 to start / stop.\r\n");
+    PRINTF("\r\n=== LINE FOLLOW (left priority) ===\r\nPress SW2 to start / stop.\r\n");
     PRINTF("Sensors used: "); PrintBits(validMask);
     PRINTF("  (gap %s, centre %d)\r\n", hasGap ? "yes" : "no", (int)gapCenter);
     PRINTF("Check: tape under the car's LEFT side must give a NEGATIVE pos.\r\n");
@@ -91,30 +116,29 @@ void LineFollow_Run(void)
 
     while (1) {
         uint32_t now = Millis();
-        bool btn = Sw2_WasPressed();
 
-        if (btn) {
+        if (Sw2_WasPressed()) {
             if (st == ST_IDLE || st == ST_DONE) {
                 st = ST_ARMING; tState = now;
             } else {
-                st = ST_IDLE; Motors_Brake(); DelayMs(200); Motors_Stop();
+                st = ST_IDLE; stop_motors();
 #if DEBUG_PRINT
                 PRINTF("STOP (button)\r\n");
 #endif
             }
         }
 
-        /* LED: off idle, fast blink arming, on running, slow blink lost */
-        uint32_t ledPeriod = (st == ST_ARMING) ? 80U : (st == ST_LOST) ? 300U : 0U;
+        /* LED: off idle, fast blink arming, on running/done, slow blink turning */
+        uint32_t ledPeriod = (st == ST_ARMING) ? 80U : (st == ST_TURN) ? 300U : 0U;
         if (ledPeriod) {
             if ((uint32_t)(now - tLed) >= ledPeriod) { tLed = now; LedRed_Toggle(); }
         } else {
-            LedRed_Set(st == ST_RUN || st == ST_DONE);
+            LedRed_Set(st == ST_RUN || st == ST_JUNCTION || st == ST_DONE);
         }
 
         if (st == ST_ARMING && (uint32_t)(now - tState) >= LF_START_DELAY_MS) {
             st = ST_RUN; tSeen = now; prevErr = 0; integ = 0.0f; lastPos = 0; fresh = true;
-            allBlack = false;
+            juncCount = 0; allBlack = false;
 #if DEBUG_PRINT
             PRINTF("GO\r\n");
 #endif
@@ -123,7 +147,7 @@ void LineFollow_Run(void)
         if ((uint32_t)(now - tLoop) < LF_LOOP_MS) continue;
         tLoop = now;
 
-        if (st != ST_RUN && st != ST_LOST) {
+        if (st == ST_IDLE || st == ST_ARMING || st == ST_DONE) {
 #if DEBUG_PRINT
             if (st == ST_IDLE && (uint32_t)(now - tIdle) >= 300U) {
                 uint8_t b = Sensors_ReadLine();
@@ -144,28 +168,104 @@ void LineFollow_Run(void)
         int32_t pos = 0;
         uint8_t n = line_position(bits, &pos);
 
+        /* finish rectangle: all black long enough, in any moving state */
+        if (n == validCount) {
+            if (!allBlack) { allBlack = true; tAllBlack = now; }
+            if ((uint32_t)(now - tAllBlack) >= LF_FINISH_MS) {
+                st = ST_DONE; stop_motors();
+#if DEBUG_PRINT
+                PRINTF("FINISH\r\n");
+#endif
+                continue;
+            }
+        } else {
+            allBlack = false;
+        }
+
+        if (st == ST_RUN) {
+            /* ---- junction detection ---- */
+            bool jl = ((bits & leftEdge) != 0U) && ((bits & centerAll) != 0U);
+            bool jr = ((bits & rightEdge) != 0U) && ((bits & centerCore) != 0U);
+            if (jl || jr || n == validCount) juncCount++; else juncCount = 0;
+            if (juncCount >= LF_JUNC_CONFIRM) {
+                st = ST_JUNCTION; tState = now;
+                seenLeft = false; seenRight = false;
+                juncCount = 0;
+#if DEBUG_PRINT
+                PRINTF("JUNCTION S="); PrintBits(bits); PRINTF("\r\n");
+#endif
+                /* fall through into ST_JUNCTION below on this sample */
+            }
+        }
+
+        if (st == ST_JUNCTION) {
+            /* creep straight so the wheels end up over the junction, note the branches */
+            if (bits & leftEdge)  seenLeft = true;
+            if (bits & rightEdge) seenRight = true;
+            l = r = LF_INCH_SPEED;
+            Motors_Set(l, r);
+            if ((uint32_t)(now - tState) >= LF_INCH_MS) {
+                bool straight = (bits & centerAll) != 0U;
+                if (seenLeft)       { turnDir = -1; turnNeedClear = true;  why = "LEFT"; }
+                else if (straight)  { turnDir = 0;                          why = "STRAIGHT"; }
+                else if (seenRight) { turnDir = 1;  turnNeedClear = true;  why = "RIGHT"; }
+                else                { turnDir = -1; turnNeedClear = false; why = "UTURN"; }
+#if DEBUG_PRINT
+                PRINTF("  -> %s (L=%d R=%d straight=%d)\r\n", why, seenLeft, seenRight, straight);
+#endif
+                if (turnDir == 0) {
+                    st = ST_RUN; tSeen = now; fresh = true; integ = 0.0f;
+                } else {
+                    st = ST_TURN; tState = now; tClear = now;
+                }
+            }
+            continue;
+        }
+
+        if (st == ST_TURN) {
+            /* spin in place; optionally first leave the current line, then stop when the
+               new line is near the centre of the bar */
+            if (turnDir < 0) { l = -LF_TURN_SPEED; r = LF_TURN_SPEED; }
+            else             { l = LF_TURN_SPEED;  r = -LF_TURN_SPEED; }
+            Motors_Set(l, r);
+
+            if ((uint32_t)(now - tState) > LF_TURN_TIMEOUT_MS) {
+                st = ST_IDLE; stop_motors();
+#if DEBUG_PRINT
+                PRINTF("STOP (turn found no line)\r\n");
+#endif
+                continue;
+            }
+            if (turnNeedClear) {
+                if ((bits & centerAll) != 0U) tClear = now;
+                if ((uint32_t)(now - tClear) >= LF_TURN_CLEAR_MS &&
+                    (uint32_t)(now - tState) >= LF_TURN_MIN_MS) turnNeedClear = false;
+                continue;
+            }
+            if ((bits & centerAll) != 0U) {
+                st = ST_RUN; tSeen = now; fresh = true; integ = 0.0f; juncCount = 0;
+                lastPos = pos;
+#if DEBUG_PRINT
+                PRINTF("  turn done S="); PrintBits(bits); PRINTF("\r\n");
+#endif
+            }
+            continue;
+        }
+
+        /* ---- ST_RUN: PID ---- */
         /* line inside the gap of ignored sensors: it was just next to it */
         bool inGap = false;
-        if (n == 0U && hasGap && (uint32_t)(now - tSeen) < LF_LOST_TIMEOUT_MS) {
+        if (n == 0U && hasGap && (uint32_t)(now - tSeen) < LF_GAP_MS) {
             int32_t d = lastPos - gapCenter;
             if (d < 0) d = -d;
             if (d <= gapReach) { pos = gapCenter; inGap = true; }
         }
 
-        if (n != validCount) allBlack = false;
-
         if ((n > 0U && n < validCount) || inGap) {
-            /* normal tracking */
-            st = ST_RUN;
-            if (!inGap) tSeen = now;
+            if (!inGap) { tSeen = now; lastPos = pos; }
             err = pos;
-            if (!inGap) lastPos = pos;
-            if (err < -500) lastSide = -1; else if (err > 500) lastSide = 1;
+            if (fresh) { prevErr = err; fresh = false; }
 
-            corner = false;
-            if (fresh) { prevErr = err; fresh = false; }   /* no D kick on (re)acquire */
-
-            /* integral with anti-windup */
             integ += (float)err * ((float)LF_LOOP_MS / 1000.0f);
             if (integ >  LF_I_LIMIT) integ =  LF_I_LIMIT;
             if (integ < -LF_I_LIMIT) integ = -LF_I_LIMIT;
@@ -175,7 +275,6 @@ void LineFollow_Run(void)
                        + LF_KD * (float)(err - prevErr) / 1000.0f;
             prevErr = err;
 
-            /* slower in curves */
             int32_t aerr = (err < 0) ? -err : err;
             int32_t base = LF_BASE_SPEED - (LF_CURVE_SLOW * aerr) / 3500;
             if (base < LF_MIN_SPEED) base = LF_MIN_SPEED;
@@ -185,45 +284,30 @@ void LineFollow_Run(void)
             r = clamp16((int32_t)((float)base - corr), -LF_MAX_SPEED, LF_MAX_SPEED);
             Motors_Set(l, r);
         } else if (n == validCount) {
-            /* all sensors black: a crossing (short) or the finish rectangle (long) */
-            tSeen = now;
-            if (!allBlack) { allBlack = true; tAllBlack = now; }
-            if ((uint32_t)(now - tAllBlack) >= LF_FINISH_MS) {
-                st = ST_DONE; Motors_Brake(); DelayMs(200); Motors_Stop();
-#if DEBUG_PRINT
-                PRINTF("FINISH\r\n");
-#endif
-                continue;
-            }
+            /* all black but not yet a junction/finish: keep going straight */
             l = r = LF_BASE_SPEED;
             Motors_Set(l, r);
         } else {
-            /* line lost */
-            st = ST_LOST;
-            if ((uint32_t)(now - tSeen) > LF_LOST_TIMEOUT_MS) {
-                st = ST_IDLE; Motors_Brake(); DelayMs(200); Motors_Stop();
-#if DEBUG_PRINT
-                PRINTF("STOP (line lost)\r\n");
-#endif
-                continue;
+            /* line lost: at the edge = abrupt curve, spin toward it;
+               near the centre = dead end, U-turn to the left */
+            integ = 0.0f; fresh = true;
+            st = ST_TURN; tState = now; tClear = now; turnNeedClear = false;
+            if (lastPos >= LF_CORNER_POS || lastPos <= -LF_CORNER_POS) {
+                turnDir = (lastPos < 0) ? -1 : 1; why = "CURVE";
+            } else {
+                turnDir = -1; why = "DEADEND";
             }
-            integ = 0.0f;
-            fresh = true;
-            /* corner if the line left over the edge */
-            corner = (lastPos >= LF_CORNER_POS) || (lastPos <= -LF_CORNER_POS);
-            /* corner / abrupt curve (lost at the edge) or dead end (lost near the centre):
-               spin in place toward the side the line was last seen; a dead end ends up
-               turning ~180 degrees back onto the line */
-            if (lastSide >= 0) { l = LF_CORNER_SPEED;  r = -LF_CORNER_SPEED; }
-            else               { l = -LF_CORNER_SPEED; r = LF_CORNER_SPEED;  }
-            Motors_Set(l, r);
+#if DEBUG_PRINT
+            PRINTF("LOST lastPos=%d -> %s\r\n", (int)lastPos, why);
+#endif
+            continue;
         }
 
 #if DEBUG_PRINT
         if ((uint32_t)(now - tPrint) >= LF_TELEMETRY_MS) {
             tPrint = now;
             PRINTF("S="); PrintBits(bits);
-            PRINTF(" pos=%5d L=%4d R=%4d %s\r\n", (int)pos, l, r, st == ST_LOST ? (corner ? "CORNER" : "DEADEND") : inGap ? "GAP" : "");
+            PRINTF(" pos=%5d L=%4d R=%4d %s\r\n", (int)pos, l, r, inGap ? "GAP" : "");
         }
 #else
         (void)tPrint;

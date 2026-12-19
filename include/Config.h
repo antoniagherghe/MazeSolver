@@ -70,12 +70,22 @@
    base speed drops by LF_CURVE_SLOW, never below LF_MIN_SPEED. */
 #define LF_CURVE_SLOW         14    /* % */
 #define LF_MIN_SPEED          20    /* % */
-/* Line lost: spin in place toward the side it was last seen until a sensor finds it.
-   - lost at the edge (|pos| >= LF_CORNER_POS): 90-degree corner or abrupt curve
-   - lost near the centre: dead end, the spin turns ~180 degrees back onto the line */
+/* Junctions (left priority): branch seen for LF_JUNC_CONFIRM loops -> creep straight
+   LF_INCH_MS at LF_INCH_SPEED so the wheels are over the junction, then turn.   [CALIBRATE] */
+#define LF_JUNC_CONFIRM       3     /* loops (2 ms each) */
+#define LF_INCH_SPEED         25    /* % */
+#define LF_INCH_MS            180   /* sensor bar -> wheels at LF_INCH_SPEED           [CALIBRATE] */
+/* Turns (junction, 90-degree corner, U-turn, lost line): spin in place. */
+#define LF_TURN_SPEED         32    /* % (one wheel forward, one back) */
+#define LF_TURN_MIN_MS        150   /* junction turns: spin at least this long before looking */
+#define LF_TURN_CLEAR_MS      40    /* ... and until the centre saw no line for this long */
+#define LF_TURN_TIMEOUT_MS    3000  /* stop if no line found (a U-turn fits) */
+/* Line lost while running: lost at the edge (|pos| >= LF_CORNER_POS) = abrupt curve,
+   spin toward it; lost near the centre = dead end, U-turn. */
 #define LF_CORNER_POS         2500
-#define LF_CORNER_SPEED       32    /* % spin speed (one wheel forward, one back) */
-#define LF_LOST_TIMEOUT_MS    3000  /* stop if no line for this long (a 180-degree spin fits) */
+/* Ignored sensors leave a gap; the line may hide in it for at most this long. */
+#define LF_GAP_MS             150
+
 /* Finish: the end of the track is a big black rectangle. All sensors black for
    this long = finish, the car stops. A crossing line passes much faster. [CALIBRATE] */
 #define LF_FINISH_MS          80
