@@ -25,6 +25,7 @@
 #include "board_io.h"
 #include "Config.h"
 #include "fsl_debug_console.h"
+#include "course.h"
 
 typedef enum { ST_IDLE, ST_ARMING, ST_RUN, ST_JUNCTION, ST_TURN, ST_DONE } lf_state_t;
 
@@ -78,6 +79,33 @@ static void stop_motors(void)
     Motors_Brake(); DelayMs(150); Motors_Stop();
 }
 
+/* ---- course memory (try 1 learns, try 2 replays) ---- */
+typedef enum { LFM_LEARN, LFM_REPLAY } lf_mode_t;
+static crs_plan_t s_rec;        /* try 1 recording */
+static crs_plan_t s_plan;       /* plan for try 2 (from flash or from the last try 1) */
+static bool s_planValid;
+
+static uint8_t popcount3(uint8_t m) { return (uint8_t)(((m >> 0) & 1U) + ((m >> 1) & 1U) + ((m >> 2) & 1U)); }
+
+static uint8_t turn_exit(char t)
+{
+    return (t == 'L') ? EX_L : (t == 'R') ? EX_R : (t == 'S') ? EX_S : 0U;
+}
+
+#if DEBUG_PRINT
+static void print_plan(const crs_plan_t *p)
+{
+    PRINTF("Plan: %u events (recorded %u, dead ends left %u)\r\n", p->count, p->rawCount, p->deadLeft);
+    for (uint16_t i = 0; i < p->count; i++) {
+        const crs_event_t *e = &p->ev[i];
+        PRINTF("  %2u %s %c exits=%c%c%c after %u ms\r\n", i,
+               e->type == EV_JUNC ? "JUNC  " : e->type == EV_CORNER ? "CORNER" : e->type == EV_DEAD ? "DEAD  " : "FINISH",
+               e->turn, (e->exits & EX_L) ? 'L' : '-', (e->exits & EX_S) ? 'S' : '-', (e->exits & EX_R) ? 'R' : '-',
+               e->segMs);
+    }
+}
+#endif
+
 void LineFollow_Run(void)
 {
     lf_state_t st = ST_IDLE;
@@ -114,24 +142,57 @@ void LineFollow_Run(void)
     uint8_t spinPhase = 0U;         /* spin: 0 stop, 1 spin, 2 settle */
     const char *why = "";
 
+    /* course memory */
+    lf_mode_t mode = LFM_LEARN;
+    uint32_t tSeg = 0;              /* start of the current segment (left the last event) */
+    uint16_t planIdx = 0;           /* replay: next plan event */
+    uint32_t blankUntil = 0;        /* replay: ignore junctions until then (straight through) */
+    float baseCmd = (float)LF_BASE_SPEED;  /* replay: smoothed base speed */
+    bool saveOk = false;
+    char choice = 'S';
+
+    s_planValid = Course_Load(&s_plan);
+
     uint8_t idleLast = 0xA5U;
     uint32_t tIdle = 0;
-    (void)idleLast; (void)tIdle; (void)why;   /* only used with DEBUG_PRINT */
+    (void)idleLast; (void)tIdle; (void)why; (void)choice;   /* only used with DEBUG_PRINT */
 
     Motors_Stop();
 #if DEBUG_PRINT
-    PRINTF("\r\n=== LINE FOLLOW (left priority) ===\r\nPress SW2 to start / stop.\r\n");
+    PRINTF("\r\n=== LINE FOLLOW (left priority) ===\r\nSW2 = try 1 (learn the course), SW3 = try 2 (replay), either one stops.\r\n");
+    PRINTF("Stored plan in flash: %s\r\n", s_planValid ? "yes" : "no");
+    if (s_planValid) print_plan(&s_plan);
     PRINTF("Sensors used: "); PrintBits(validMask);
     PRINTF("  (gap %s, centre %d)\r\n", hasGap ? "yes" : "no", (int)gapCenter);
     PRINTF("Check: tape under the car's LEFT side must give a NEGATIVE pos.\r\n");
 #endif
 
+    if (s_planValid) {
+        for (int i = 0; i < 3; i++) { LedRed_Set(true); DelayMs(150); LedRed_Set(false); DelayMs(150); }
+    }
+
     while (1) {
         uint32_t now = Millis();
+        bool b2 = Sw2_WasPressed();
+        bool b3 = Sw3_WasPressed();
 
-        if (Sw2_WasPressed()) {
+        if (b2 || b3) {
             if (st == ST_IDLE || st == ST_DONE) {
-                st = ST_ARMING; tState = now;
+                if (b2) {                       /* try 1: learn */
+                    mode = LFM_LEARN;
+                    Course_Reset(&s_rec);
+                    st = ST_ARMING; tState = now;
+                } else if (s_planValid) {       /* try 2: replay */
+                    mode = LFM_REPLAY;
+                    planIdx = 0;
+                    st = ST_ARMING; tState = now;
+                } else {                        /* no plan: rapid blink, stay idle */
+                    for (int i = 0; i < 10; i++) { LedRed_Toggle(); DelayMs(50); }
+                    LedRed_Set(false);
+#if DEBUG_PRINT
+                    PRINTF("No course stored: run try 1 (SW2) first\r\n");
+#endif
+                }
             } else {
                 st = ST_IDLE; stop_motors();
 #if DEBUG_PRINT
@@ -140,8 +201,10 @@ void LineFollow_Run(void)
             }
         }
 
-        /* LED: off idle, fast blink arming, on running/done, slow blink turning */
+        /* LED: off idle, fast blink arming, on running, slow blink turning;
+           after try 1: slow blink = course saved, fast blink = save failed */
         uint32_t ledPeriod = (st == ST_ARMING) ? 80U : (st == ST_TURN) ? 300U : 0U;
+        if (st == ST_DONE && mode == LFM_LEARN) ledPeriod = saveOk ? 500U : 100U;
         if (ledPeriod) {
             if ((uint32_t)(now - tLed) >= ledPeriod) { tLed = now; LedRed_Toggle(); }
         } else {
@@ -151,8 +214,9 @@ void LineFollow_Run(void)
         if (st == ST_ARMING && (uint32_t)(now - tState) >= LF_START_DELAY_MS) {
             st = ST_RUN; tSeen = now; integ = 0.0f; lastPos = 0; fresh = true;
             juncCount = 0; allBlack = false; posAvg = (float)LF_TARGET_POS;
+            tSeg = now; blankUntil = 0; baseCmd = (float)LF_BASE_SPEED;
 #if DEBUG_PRINT
-            PRINTF("GO\r\n");
+            PRINTF("GO (%s)\r\n", mode == LFM_LEARN ? "try 1: learn" : "try 2: replay");
 #endif
         }
 
@@ -185,8 +249,20 @@ void LineFollow_Run(void)
             if (!allBlack) { allBlack = true; tAllBlack = now; }
             if ((uint32_t)(now - tAllBlack) >= LF_FINISH_MS) {
                 st = ST_DONE; stop_motors();
+                if (mode == LFM_LEARN) {
+                    Course_Add(&s_rec, EV_FINISH, 0U, 'S', (uint32_t)(tAllBlack - tSeg));
+                    Course_Simplify(&s_rec);
+                    Course_Seal(&s_rec);
+                    s_plan = s_rec;
+                    s_planValid = true;               /* usable now even if flash fails */
+                    saveOk = Course_Save(&s_rec);
+                }
 #if DEBUG_PRINT
                 PRINTF("FINISH\r\n");
+                if (mode == LFM_LEARN) {
+                    PRINTF("Course %s to flash\r\n", saveOk ? "saved" : "NOT saved");
+                    print_plan(&s_plan);
+                }
 #endif
                 continue;
             }
@@ -203,7 +279,24 @@ void LineFollow_Run(void)
             float offC = posAvg - (float)LF_TARGET_POS;
             if (offC < 0.0f) offC = -offC;
             bool centred = offC <= (float)LF_JUNC_MAX_OFF;
-            if (((jl || jr) && centred) || n == validCount) juncCount++; else juncCount = 0;
+            if ((int32_t)(now - blankUntil) < 0) { jl = false; jr = false; }
+            if (((jl || jr) && centred) || (n == validCount && (int32_t)(now - blankUntil) >= 0)) juncCount++; else juncCount = 0;
+            if (juncCount >= LF_JUNC_CONFIRM && mode == LFM_REPLAY && planIdx < s_plan.count) {
+                /* replay: a junction the plan says to go straight through -> no stopping */
+                uint16_t q = planIdx;
+                while (q < s_plan.count && s_plan.ev[q].type == EV_CORNER) q++;
+                uint8_t seen = (uint8_t)((jl ? EX_L : 0U) | (jr ? EX_R : 0U) | ((n == validCount) ? (EX_L | EX_R) : 0U));
+                if (q < s_plan.count && s_plan.ev[q].type == EV_JUNC && s_plan.ev[q].turn == 'S' &&
+                    (seen & (uint8_t)~s_plan.ev[q].exits) == 0U) {
+                    planIdx = (uint16_t)(q + 1U);
+                    juncCount = 0;
+                    blankUntil = now + LF_STRAIGHT_BLANK_MS;
+                    tSeg = now;
+#if DEBUG_PRINT
+                    PRINTF("JUNCTION (plan: straight through)\r\n");
+#endif
+                }
+            }
             if (juncCount >= LF_JUNC_CONFIRM) {
                 st = ST_JUNCTION; tState = now;
                 seenLeft = false; seenRight = false;
@@ -223,15 +316,35 @@ void LineFollow_Run(void)
             Motors_Set(l, r);
             if ((uint32_t)(now - tState) >= LF_INCH_MS) {
                 bool straight = (bits & centerAll) != 0U;
-                if (seenLeft)       { turnDir = -1; turnArc = true;  why = "LEFT"; }
-                else if (straight)  { turnDir = 0;                     why = "STRAIGHT"; }
-                else if (seenRight) { turnDir = 1;  turnArc = true;  why = "RIGHT"; }
-                else                { turnDir = LF_UTURN_DIR; turnArc = false; why = "UTURN"; }
+                uint8_t opt = (uint8_t)((seenLeft ? EX_L : 0U) | (straight ? EX_S : 0U) | (seenRight ? EX_R : 0U));
+                uint8_t cnt = popcount3(opt);
+                /* left priority */
+                choice = seenLeft ? 'L' : straight ? 'S' : seenRight ? 'R' : 'B';
+                if (mode == LFM_REPLAY) {
+                    if (cnt == 1U) {
+                        if (planIdx < s_plan.count && s_plan.ev[planIdx].type == EV_CORNER) planIdx++;
+                    } else if (cnt >= 2U) {
+                        while (planIdx < s_plan.count && s_plan.ev[planIdx].type == EV_CORNER) planIdx++;
+                        if (planIdx < s_plan.count && s_plan.ev[planIdx].type == EV_JUNC) {
+                            if ((turn_exit(s_plan.ev[planIdx].turn) & opt) != 0U) choice = s_plan.ev[planIdx].turn;
+                            planIdx++;
+                        }
+                    }
+                } else {
+                    (void)Course_Add(&s_rec, (cnt >= 2U) ? EV_JUNC : (cnt == 1U) ? EV_CORNER : EV_DEAD,
+                                     opt, choice, (uint32_t)(tState - tSeg));
+                }
+                if (choice == 'L')      { turnDir = -1; turnArc = true;  why = "LEFT"; }
+                else if (choice == 'S') { turnDir = 0;                     why = "STRAIGHT"; }
+                else if (choice == 'R') { turnDir = 1;  turnArc = true;  why = "RIGHT"; }
+                else                    { turnDir = LF_UTURN_DIR; turnArc = false; why = "UTURN"; }
 #if DEBUG_PRINT
-                PRINTF("  -> %s (L=%d R=%d straight=%d)\r\n", why, seenLeft, seenRight, straight);
+                PRINTF("  -> %s (L=%d R=%d straight=%d)%s\r\n", why, seenLeft, seenRight, straight,
+                       mode == LFM_REPLAY ? " [plan]" : "");
 #endif
                 if (turnDir == 0) {
                     st = ST_RUN; tSeen = now; fresh = true; integ = 0.0f; posAvg = (float)LF_TARGET_POS;
+                    tSeg = now;
                 } else {
                     st = ST_TURN; tState = now; spinPhase = 0U;
                 }
@@ -257,6 +370,7 @@ void LineFollow_Run(void)
             if ((bits & ((turnDir < 0) ? catchLeft : catchRight)) != 0U) {
                 st = ST_RUN; tSeen = now; fresh = true; integ = 0.0f; juncCount = 0;
                 lastPos = pos; posAvg = (float)pos;
+                tSeg = now; baseCmd = (float)LF_BASE_SPEED;
 #if DEBUG_PRINT
                 PRINTF("  turn done S="); PrintBits(bits); PRINTF("\r\n");
 #endif
@@ -305,6 +419,7 @@ void LineFollow_Run(void)
             l = r = 0;
             if (tp >= LF_SPIN_SETTLE_MS) {
                 st = ST_RUN; tSeen = now; fresh = true; integ = 0.0f; juncCount = 0;
+                tSeg = now; baseCmd = (float)LF_BASE_SPEED;
                 if (n > 0U) { lastPos = pos; posAvg = (float)pos; } else { lastPos = LF_TARGET_POS; posAvg = (float)LF_TARGET_POS; }
             }
             continue;
@@ -343,8 +458,19 @@ void LineFollow_Run(void)
                        + LF_KI * integ / 1000.0f
                        + LF_KD * (float)(err - oldErr) / (1000.0f * (float)LF_D_WINDOW);
 
+            /* replay: sprint the first part of each known segment, then back to learn speed
+               before the next turn; changes are ramped so the car does not jerk */
+            float baseTarget = (float)LF_BASE_SPEED;
+            if (mode == LFM_REPLAY && planIdx < s_plan.count) {
+                uint32_t expectMs = s_plan.ev[planIdx].segMs;
+                uint32_t sprintMs = (uint32_t)((float)expectMs * LF_SPRINT_FRAC * (float)LF_BASE_SPEED / (float)LF_FAST_SPEED);
+                if ((uint32_t)(now - tSeg) < sprintMs) baseTarget = (float)LF_FAST_SPEED;
+            }
+            if (baseCmd < baseTarget) { baseCmd += LF_ACCEL; if (baseCmd > baseTarget) baseCmd = baseTarget; }
+            if (baseCmd > baseTarget) { baseCmd -= LF_DECEL; if (baseCmd < baseTarget) baseCmd = baseTarget; }
+
             int32_t aerr = (err < 0) ? -err : err;
-            int32_t base = LF_BASE_SPEED - (LF_CURVE_SLOW * aerr) / 3500;
+            int32_t base = (int32_t)baseCmd - (LF_CURVE_SLOW * aerr) / 3500;
             if (base < LF_MIN_SPEED) base = LF_MIN_SPEED;
 
             /* line to the right (err > 0) -> speed up left wheel */
@@ -362,8 +488,11 @@ void LineFollow_Run(void)
             st = ST_TURN; tState = now; turnArc = false; spinPhase = 0U;
             if (lastPos >= LF_CORNER_POS || lastPos <= -LF_CORNER_POS) {
                 turnDir = (lastPos < 0) ? -1 : 1; why = "CURVE";
+                if (mode == LFM_LEARN) (void)Course_Add(&s_rec, EV_CORNER, 0U, (turnDir < 0) ? 'L' : 'R', (uint32_t)(now - tSeg));
+                else if (planIdx < s_plan.count && s_plan.ev[planIdx].type == EV_CORNER) planIdx++;
             } else {
                 turnDir = LF_UTURN_DIR; why = "DEADEND";
+                if (mode == LFM_LEARN) (void)Course_Add(&s_rec, EV_DEAD, 0U, 'B', (uint32_t)(now - tSeg));
             }
 #if DEBUG_PRINT
             PRINTF("LOST lastPos=%d -> %s\r\n", (int)lastPos, why);

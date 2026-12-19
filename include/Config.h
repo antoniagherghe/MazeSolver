@@ -116,6 +116,16 @@
 /* Finish: the end of the track is a big black rectangle. All sensors black for
    this long = finish, the car stops. A crossing line passes much faster. [CALIBRATE] */
 #define LF_FINISH_MS          80
+
+/* ==========================================================
+   COURSE MEMORY: SW2 = try 1 (learn, left priority, records the course and saves the
+   shortest route to flash), SW3 = try 2 (replay the route, faster on straights).
+   ========================================================== */
+#define LF_FAST_SPEED         45    /* % on straights in try 2                         [CALIBRATE] */
+#define LF_SPRINT_FRAC        0.6f  /* sprint this part of a known segment, then slow   [CALIBRATE] */
+#define LF_ACCEL              0.15f /* % per loop (2 ms): 0 -> 45 in 0.6 s */
+#define LF_DECEL              0.25f /* % per loop: 45 -> 30 in 0.12 s */
+#define LF_STRAIGHT_BLANK_MS  200   /* after driving straight through a known junction, ignore it */
 #define LF_START_DELAY_MS     1000  /* after pressing SW2 */
 #define LF_TELEMETRY_MS       200   /* print period when DEBUG_PRINT */
 
