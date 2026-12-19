@@ -61,15 +61,22 @@ Maze mode (written from README (2).md, sections 8 and 11, reusing the mat-proven
   (`S` is trusted even if the straight hides in the blind gap). Plain corners are just
   turned. If a letter does not fit, the path runs out, or an unexpected dead end shows up,
   it switches to the left-hand rule for the rest of the run. No stored path: SW3 = try 1.
-- **Try 2 is fast (2026-12-20):** try 1 stores the distance of every event (no encoders:
-  1 unit = 1 ms at the try-1 speed, `rawDist` / `optDist`, record version 2, 2 KB). Try 2
-  sprints the first `LF_SPRINT_FRAC` (55 %) of each straight at `LF_FAST_SPEED` (30 %),
-  brake pulse back to 18 %, then the junction / corner / finish is handled exactly like
-  try 1. Speed model above 18 %: units/ms = 1 + k (cmd-18)/18, k starts at 1.4 (cautious)
-  and is corrected at every junction. Safety net: a junction pattern / lost line for 6 ms
-  while still fast -> hard brake, back up at 14 % until the bar is behind the junction, then
-  on slowly (k raised by 25 %). Turns in try 2 stand still 300 + 200 ms (try 1: 500 + 400).
-  A path saved before this change (version 1) is not valid: run try 1 again.
+- **Try 2 is fast (2026-12-20, v2 "as fast as possible"):** try 1 stores the distance of
+  every event (no encoders: 1 unit = 1 ms at the try-1 speed, `rawDist` / `optDist`, record
+  version 2). Try 2:
+  - sprints at `LF_FAST_SPEED` 40 % (ramp 0.12 %/loop) and brakes (80 ms pulse) only
+    `LF_APPROACH_UNITS` 250 + 15 % of the stretch before the next TURN;
+  - drives **straight through** the junctions the route says S (junction pattern for 2
+    loops after half of its distance = that junction; re-syncs the distance estimate,
+    ignores patterns for 150 units after it), so straights merge into one sprint;
+  - approaches turn junctions at 22 % and creeps at 22 % (time scaled to the same distance);
+  - spins at 16 % (slow 12 %), stands still 120 ms before / 80 ms after a spin;
+  - only accepts the finish when the route says F is next (it once braked onto a crossing
+    line and stood on all black for 80 ms in the sim);
+  - speed model above 18 %: units/ms = 1 + k (cmd-18)/18, k starts at 1.1, corrected at
+    every junction / S pass. Safety net: an unexpected junction pattern / lost line for 6 ms
+    while fast -> hard brake, back up at 14 % until the bar is behind it, then on slowly.
+  A path saved before the distance change (version 1) is not valid: run try 1 again.
 - Short line dropouts (< 80 ms) now drive straight on (before: repeated the last command,
   which at the rounded tip of a dead-end line can be a hard turn: the sim car veered off
   before its spin and could not find the line).
@@ -79,8 +86,8 @@ Maze mode (written from README (2).md, sections 8 and 11, reusing the mat-proven
   kinematics, 8-sensor bar with the blind 2-3 gap, mat-like spin times) of try 1 + try 2 on
   3 mazes x 2 sizes x 3 motor speed models (with wheel inertia), with and without sensor
   dropouts, plus a safety-net stress test (no sprint margin, car 3x faster than expected:
-  every overshoot brakes, backs up and still takes the right turn). All pass; try 2 is 2-4x
-  faster than try 1 in the sim.
+  every overshoot brakes, backs up and still takes the right turn). All pass; try 2 is 3-6x
+  faster than try 1 in the sim (v1 was 2-4x).
 
 ## 4. Test history (mat)
 - Line following and 90-degree turns worked at speed 30; dead-end spins pivoted on one wheel
@@ -109,13 +116,13 @@ Maze mode (written from README (2).md, sections 8 and 11, reusing the mat-proven
   `LF_SPIN_90_MS` 1000 -> 500 (measured). `tools/course_show.py` shows the map on plug-in.
 
 ## 5. Next steps
-1. Flash the fast try 2. **Run try 1 again first** (the stored path has no distances yet).
-2. Try 2 on the mat, watch: wobble on the straights at 30 % (-> lower `LF_FAST_SPEED` or
-   tune KD), emergency stops (car brakes hard and backs up before a junction: fine now and
-   then; often -> lower `LF_SPRINT_FRAC`), turns starting crooked (-> raise
-   `LF_R2_SPIN_STOP_MS`). With `DEBUG_PRINT 1` and the cable the Console shows
-   `sprint end at X of Y units`, `EMERGENCY`, and k at each junction.
-3. If clean: raise `LF_FAST_SPEED` in steps of 5 and `LF_SPRINT_FRAC` toward 0.7.
+1. Flash, run try 1 again (SW2), then try 2 (SW3).
+2. Watch: wobble on straights at 40 % (-> `LF_FAST_SPEED` 35 or raise `LF_KD`), frequent
+   emergency stops (hard brake + backing up before a junction -> raise `LF_APPROACH_UNITS`),
+   missed S junction (car brakes/backs up at an S junction -> lower `LF_PASS_MIN_FRAC`),
+   spins overshooting the new line (-> `LF_R2_SPIN_SPEED` 14), turns starting crooked
+   (-> `LF_R2_SPIN_STOP_MS` 200). With `DEBUG_PRINT 1` and the cable the Console shows PASS,
+   sprint end, EMERGENCY and k.
 
 ## 6. Open questions
 - Exact course rules (can try 1 continue after the finish?).

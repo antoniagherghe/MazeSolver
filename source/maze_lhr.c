@@ -128,6 +128,7 @@ typedef struct {
     uint32_t spinMs;        /* how long the spin took */
     spin_why_t why;
     uint32_t stopMs, settleMs;      /* standstill before / after the spin */
+    int32_t spinSp, slowSp;         /* spin speed, and once the new line shows */
 } spin_t;
 
 static void spin_motors(int32_t dir, int32_t sp, uint32_t tSinceStart)
@@ -142,6 +143,8 @@ static void spin_start(spin_t *s, int32_t dir, uint32_t now, spin_why_t why, boo
 {
     s->stopMs   = quick ? LF_R2_SPIN_STOP_MS   : LF_SPIN_STOP_MS;
     s->settleMs = quick ? LF_R2_SPIN_SETTLE_MS : LF_SPIN_SETTLE_MS;
+    s->spinSp   = quick ? LF_R2_SPIN_SPEED      : LF_SPIN_SPEED;
+    s->slowSp   = quick ? LF_R2_SPIN_SLOW_SPEED : LF_SPIN_SLOW_SPEED;
     s->why = why;
     s->dir = (dir < 0) ? -1 : 1;
     s->phase = 0U;
@@ -175,7 +178,7 @@ static spin_res_t spin_step(spin_t *s, uint8_t bits, uint32_t now, uint8_t leftE
     }
     uint8_t leading = (s->dir < 0) ? leftEdge : rightEdge;
     if (s->armed && (bits & leading) != 0U) s->approach = true;
-    spin_motors(s->dir, s->approach ? LF_SPIN_SLOW_SPEED : LF_SPIN_SPEED, tp);
+    spin_motors(s->dir, s->approach ? s->slowSp : s->spinSp, tp);
     if (tp > LF_TURN_TIMEOUT_MS) return SPIN_TIMEOUT;
     if (s->armed && tp >= LF_TURN_MIN_MS && centreSees) {
         Motors_Brake();
@@ -289,6 +292,10 @@ void MazeLhr_Run(void)
     uint8_t emPhase = 0;
     uint32_t emT = 0;
     uint8_t emPat = 0;
+    uint8_t passCount = 0;          /* samples of the expected S junction */
+    dist_t passSnap = { 0, 0 };
+    bool passBlank = false;         /* just passed an S junction: ignore its patterns */
+    float passBlankEnd = 0.0f;
 
     s_pathOk = Path_Load(&s_path);
     if (debugger_attached()) {
@@ -340,6 +347,7 @@ void MazeLhr_Run(void)
             seg.b = seg.x = 0.0f;
             sprinting = false; sprintDone = false; emergSeg = false;
             brakeUntil = slowAt = now; emergCount = 0;
+            passCount = 0; passBlank = false;
         }
 
         if ((uint32_t)(now - tLoop) < LF_LOOP_MS) continue;
@@ -364,7 +372,15 @@ void MazeLhr_Run(void)
         lastBase = 0.0f;
 
         /* ---- finish: all black long enough while driving forward ---- */
-        if (n == validCount && (st == ST_FOLLOW || st == ST_JUNCTION)) {
+        /* try 2 knows the route: all black only counts as the finish when that is next
+           (a car that braked onto a crossing line also sees all black for a while) */
+        bool finishNext = true;
+        if (replayPlan) {
+            uint16_t q = planIdx;
+            while (q < s_path.optLen && Path_IsCorner(s_path.opt[q])) q++;
+            finishNext = (q >= s_path.optLen) || s_path.opt[q] == 'F';
+        }
+        if (n == validCount && (st == ST_FOLLOW || st == ST_JUNCTION) && finishNext) {
             if (!allBlack) { allBlack = true; tAllBlack = now; blackSnap = seg; }
             if ((uint32_t)(now - tAllBlack) >= LF_FINISH_MS) {
                 dist_t at = (st == ST_JUNCTION) ? evSnap : blackSnap;
@@ -426,16 +442,47 @@ void MazeLhr_Run(void)
             if (d < 0) d = -d;
             if (d <= gapReach) { pos = gapCenter; inGap = true; }
         }
-        const bool fast = (baseCmd > (float)LF_BASE_SPEED + 1.0f) || (int32_t)(now - slowAt) < 0;
+        const float approachSpd = replayPlan ? (float)LF_R2_APPROACH_SPEED : (float)LF_BASE_SPEED;
+        const bool fast = (baseCmd > approachSpd + 1.0f) || (int32_t)(now - slowAt) < 0;
 
         if (st == ST_FOLLOW) {
             bool jl = (leftEdge != 0U) && ((bits & leftEdge) != 0U) && ((bits & centerAll) != 0U);
             bool jr = (rightOuter != 0U) && ((bits & rightOuter) != 0U) && ((bits & centerAll) != 0U);
             bool allB = (n == validCount);
+            bool pattern = jl || jr || allB;
+            bool afterTurn = (int32_t)(now - turnBlankUntil) < 0;
 
-            if (fast) {
-                /* safety net: something shows up while still fast -> brake, back up */
-                if (jl || jr || allB || (n == 0U && !inGap)) emergCount++; else emergCount = 0;
+            /* try 2: just crossed an S junction -> its branches / crossing line still show */
+            if (passBlank && dist_units(&seg) < passBlankEnd) pattern = false;
+            else passBlank = false;
+
+            /* try 2: the route says S here -> drive straight through, no stop, no creep */
+            bool passed = false;
+            if (replayPlan && pattern && !afterTurn && planIdx < s_path.optLen && s_path.opt[planIdx] == 'S' &&
+                dist_units(&seg) >= LF_PASS_MIN_FRAC * (float)s_path.optDist[planIdx]) {
+                if (passCount == 0U) passSnap = seg;
+                if (++passCount >= 2U) {
+                    if (!emergSeg) learn_k(&passSnap, (float)s_path.optDist[planIdx]);
+                    planIdx++;
+                    /* try 1 started the next straight after its creep: start behind by that much */
+                    seg.b = -(float)LF_INCH_MS * (float)LF_INCH_SPEED / (float)LF_BASE_SPEED; seg.x = 0.0f;
+                    passBlank = true; passBlankEnd = seg.b + (float)LF_PASS_BLANK_UNITS;
+                    emergSeg = false; sprintDone = false;
+                    passCount = 0; juncCount = 0; emergCount = 0;
+#if DEBUG_PRINT
+                    PRINTF("PASS straight through (k %d/100)\r\n", (int)(s_k * 100.0f));
+#endif
+                }
+                passed = true;
+            } else {
+                passCount = 0;
+            }
+
+            if (passed) {
+                /* keep following (during the pass blank a lost line is still caught below) */
+            } else if (fast) {
+                /* safety net: something unexpected shows up while still fast -> brake, back up */
+                if (pattern || (n == 0U && !inGap)) emergCount++; else emergCount = 0;
                 if (emergCount >= LF_EMERG_CONFIRM) {
                     emergCount = 0;
                     st = ST_EMERG; emPhase = 0; emT = now;
@@ -452,10 +499,9 @@ void MazeLhr_Run(void)
                 float offC = posAvg - (float)LF_TARGET_POS;
                 if (offC < 0.0f) offC = -offC;
                 bool centred = offC <= (float)LF_JUNC_MAX_OFF;
-                bool afterTurn = (int32_t)(now - turnBlankUntil) < 0;
                 if (jl) tLeftSeen = now ? now : 1U;
                 if (jr) tRightSeen = now ? now : 1U;
-                if (!afterTurn && centred && (jl || jr || allB)) {
+                if (!afterTurn && centred && pattern) {
                     if (juncCount == 0U) { candLeft = false; candRight = false; evSnap = seg; }
                     if (jl || allB) candLeft = true;
                     if (jr || allB) candRight = true;
@@ -479,12 +525,15 @@ void MazeLhr_Run(void)
             int32_t cpos = 0;
             float corr = 0.0f;
             if (line_position((uint8_t)(bits & centerAll), &cpos) != 0U) corr = pid_step(&pid, cpos - LF_TARGET_POS);
-            l = clamp16((int32_t)((float)LF_INCH_SPEED + corr), -LF_MAX_SPEED, LF_MAX_SPEED);
-            r = clamp16((int32_t)((float)LF_INCH_SPEED - corr), -LF_MAX_SPEED, LF_MAX_SPEED);
+            /* try 2 creeps faster, for a time scaled to the same distance */
+            const int32_t inchSp = (run == RUN_REPLAY) ? LF_R2_INCH_SPEED : LF_INCH_SPEED;
+            const uint32_t inchMs = (uint32_t)((LF_INCH_MS * LF_INCH_SPEED) / inchSp);
+            l = clamp16((int32_t)((float)inchSp + corr), -LF_MAX_SPEED, LF_MAX_SPEED);
+            r = clamp16((int32_t)((float)inchSp - corr), -LF_MAX_SPEED, LF_MAX_SPEED);
             Motors_Set(l, r);
-            lastBase = (float)LF_INCH_SPEED;
+            lastBase = (float)inchSp;
 
-            if ((uint32_t)(now - tState) >= LF_INCH_MS) {
+            if ((uint32_t)(now - tState) >= inchMs) {
                 bool straight = (bits & centerAll) != 0U;
                 uint8_t cnt = (uint8_t)(seenLeft + straight + seenRight);
                 char lhr = seenLeft ? 'L' : straight ? 'S' : seenRight ? 'R' : 'B';
@@ -613,32 +662,36 @@ void MazeLhr_Run(void)
             int32_t aerr = (err < 0) ? -err : err;
             float corr = pid_step(&pid, err);
 
-            /* try 2: sprint the first part of a known straight, then back to the try-1 speed */
-            float target = (float)LF_BASE_SPEED;
-            if (replayPlan && !emergSeg && !sprintDone && planIdx < s_path.optLen &&
-                s_path.optDist[planIdx] >= LF_SPRINT_MIN_UNITS) {
-                float total = (float)s_path.optDist[planIdx];
-                if (dist_units(&seg) < total * LF_SPRINT_FRAC) {
-                    bool afterTurn = (int32_t)(now - turnBlankUntil) < 0;
-                    if (sprinting || (aerr < LF_SPRINT_MAX_ERR && !afterTurn && !branch)) {
+            /* try 2: sprint until a braking distance before the next TURN (the S junctions on
+               the way are driven straight through, see above) */
+            float target = (run == RUN_REPLAY) ? approachSpd : (float)LF_BASE_SPEED;
+            if (replayPlan && !emergSeg && !sprintDone && planIdx < s_path.optLen) {
+                const float creepOff = (float)LF_INCH_MS * (float)LF_INCH_SPEED / (float)LF_BASE_SPEED;
+                float stretch = (float)s_path.optDist[planIdx];
+                for (uint16_t m = planIdx; m + 1U < s_path.optLen && s_path.opt[m] == 'S'; m++)
+                    stretch += (float)s_path.optDist[m + 1U] + creepOff;
+                float remaining = stretch - dist_units(&seg);
+                float margin = (float)LF_APPROACH_UNITS + LF_APPROACH_REL * stretch;
+                if (remaining > margin + (sprinting ? 0.0f : (float)LF_SPRINT_MIN_UNITS)) {
+                    if (sprinting || (aerr < LF_SPRINT_MAX_ERR && !branch)) {
                         sprinting = true;
                         if (aerr < 2 * LF_SPRINT_MAX_ERR) target = (float)LF_FAST_SPEED;
                     }
                 } else if (sprinting) {
                     sprinting = false; sprintDone = true;
-                    if (baseCmd > (float)LF_BASE_SPEED + 3.0f) brakeUntil = now + LF_SPRINT_BRAKE_MS;
+                    if (baseCmd > approachSpd + 3.0f) brakeUntil = now + LF_SPRINT_BRAKE_MS;
                     slowAt = brakeUntil + LF_SLOW_SETTLE_MS;
                     lastBase = baseCmd;               /* still rolling during the brake pulse */
-                    baseCmd = (float)LF_BASE_SPEED;
+                    baseCmd = approachSpd;
                     Motors_Brake();
 #if DEBUG_PRINT
-                    PRINTF("sprint end at %d of %d units\r\n", (int)dist_units(&seg), (int)total);
+                    PRINTF("sprint end, %d units left of %d\r\n", (int)remaining, (int)stretch);
 #endif
                     continue;
                 }
             }
             if (baseCmd < target) {
-                baseCmd += (target > (float)LF_BASE_SPEED) ? LF_SPRINT_ACCEL : LF_ACCEL;
+                baseCmd += (run == RUN_REPLAY) ? LF_SPRINT_ACCEL : LF_ACCEL;
                 if (baseCmd > target) baseCmd = target;
             } else if (baseCmd > target) {
                 baseCmd = target;
@@ -652,7 +705,7 @@ void MazeLhr_Run(void)
             lastBase = (float)base;
         } else if ((int32_t)(now - brakeUntil) < 0) {
             Motors_Brake();                           /* end-of-sprint brake pulse */
-            lastBase = (float)LF_BASE_SPEED;
+            lastBase = approachSpd;
         } else if (n == validCount) {
             l = r = (int16_t)baseCmd;                 /* all black, not yet a junction: straight on */
             Motors_Set(l, r);

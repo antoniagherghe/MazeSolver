@@ -161,36 +161,47 @@
 
 /* ==========================================================
    TRY 2 SPEED (SW3). Try 1 measures every straight (distance = time at LF_BASE_SPEED,
-   1 unit = 1 ms at that speed). Try 2 sprints the first part of each known straight,
-   brakes back to LF_BASE_SPEED well before the next junction / corner / finish, and then
-   handles it exactly like try 1. If a junction (or all white / all black) shows up while
-   still fast, it brakes hard, backs up to it slowly and handles it at the slow speed.
+   1 unit = 1 ms at that speed, ~0.4 mm). Try 2:
+   - sprints at LF_FAST_SPEED and brakes only LF_APPROACH_* before the next TURN,
+   - drives straight through the junctions the route says S without slowing (recognised
+     by order and distance; each one re-syncs the distance estimate),
+   - approaches / creeps over turn junctions a bit faster and turns with shorter stops.
+   Safety net: a junction pattern (or a lost line) while still fast that is not the
+   expected S junction = brake hard, back up slowly to it, handle it slowly.
    ========================================================== */
-/* Sprint speed on the straights. Oscillates / leaves the line on straights -> lower. [CALIBRATE] */
-#define LF_FAST_SPEED         30    /* % (try 1 drives at LF_BASE_SPEED = 18) */
-#define LF_FAST_MAX_SPEED     45    /* % wheel clamp while sprinting (room for steering) */
-#define LF_SPRINT_ACCEL       0.06f /* % per loop: 18 -> 30 in 0.4 s (wheel slip -> lower) */
-/* Sprint until this part of the straight is done (estimated), then brake to the slow speed.
-   Emergency stops (LED / debug "EMERGENCY") happen often -> lower; never -> raise slowly. */
-#define LF_SPRINT_FRAC        0.55f
-#define LF_SPRINT_MIN_UNITS   450   /* shorter straights: no sprint (~ 450 ms at try-1 speed) */
+/* Sprint speed. Wobbles / leaves the line on straights -> lower (or raise LF_KD). [CALIBRATE] */
+#define LF_FAST_SPEED         40    /* % (try 1 drives at LF_BASE_SPEED = 18) */
+#define LF_FAST_MAX_SPEED     60    /* % wheel clamp while sprinting (room for steering) */
+#define LF_SPRINT_ACCEL       0.12f /* % per loop: 18 -> 40 in 0.37 s (wheel slip -> lower) */
+/* End of a sprint: brake when the estimated distance left to the next turn is
+   LF_APPROACH_UNITS + LF_APPROACH_REL x (length of that stretch). Many emergency stops ->
+   raise; never any -> lower.                                                     [CALIBRATE] */
+#define LF_APPROACH_UNITS     250   /* ~10 cm at try-1 speed: braking + junction detection */
+#define LF_APPROACH_REL       0.15f /* + this part of the stretch (distance model error) */
+#define LF_SPRINT_MIN_UNITS   200   /* sprint only if at least this much is left before braking */
 #define LF_SPRINT_MAX_ERR     1200  /* only start sprinting with the line this close to the aim */
-#define LF_SPRINT_BRAKE_MS    60    /* end of a sprint: brake pulse, then on at LF_BASE_SPEED */
-#define LF_SLOW_SETTLE_MS     200   /* after that the car counts as slow again */
-/* Distance model while fast: units/ms = 1 + K * (speed - BASE) / BASE (K = 1: speed is
-   proportional to the command). Started cautious (K high = assumes the car is faster, ends
-   the sprint earlier) and corrected at every junction of try 2.                     */
-#define LF_FAST_K_INIT        1.4f
+#define LF_SPRINT_BRAKE_MS    80    /* end of a sprint: brake pulse, then on at the approach speed */
+#define LF_SLOW_SETTLE_MS     150   /* after that the car counts as slow again */
+#define LF_R2_APPROACH_SPEED  22    /* % before turn junctions (try 1: 18) */
+#define LF_R2_INCH_SPEED      22    /* % creep in try 2; the creep time is scaled to the same distance */
+/* Straight-through junctions (route says S): no stop, no creep. */
+#define LF_PASS_MIN_FRAC      0.5f  /* a junction pattern counts as the S junction after this part of its distance */
+#define LF_PASS_BLANK_UNITS   150   /* then ignore junction patterns for this distance (~6 cm) */
+/* Distance model above LF_BASE_SPEED: units/ms = 1 + K * (speed - BASE) / BASE (K = 1:
+   speed proportional to the command). Corrected at every junction of try 2.       */
+#define LF_FAST_K_INIT        1.1f
 #define LF_FAST_K_MIN         0.5f
 #define LF_FAST_K_MAX         3.0f
 /* Safety net while fast */
-#define LF_EMERG_CONFIRM      3     /* loops (6 ms) of a junction / lost pattern = emergency */
+#define LF_EMERG_CONFIRM      3     /* loops (6 ms) of an unexpected junction / lost pattern */
 #define LF_EMERG_BRAKE_MS     200   /* hard brake */
 #define LF_BACKUP_SPEED       14    /* % backing up to the junction */
 #define LF_BACKUP_MAX_MS      900   /* give up backing up after this (then drive on slowly) */
-/* Turns in try 2: shorter standstill before and after the spin (try 1: 500 / 400 ms).
-   Spins overshoot or start crooked -> raise back toward the try-1 values.           [CALIBRATE] */
-#define LF_R2_SPIN_STOP_MS    300
-#define LF_R2_SPIN_SETTLE_MS  200
+/* Turns in try 2: faster spin, short standstill before / after (try 1: 12 %, 500 / 400 ms).
+   Overshoots the new line -> lower the speeds; starts crooked -> raise the stop.  [CALIBRATE] */
+#define LF_R2_SPIN_SPEED      16    /* % */
+#define LF_R2_SPIN_SLOW_SPEED 12    /* % once the new line shows on the leading side */
+#define LF_R2_SPIN_STOP_MS    120
+#define LF_R2_SPIN_SETTLE_MS  80
 
 #endif

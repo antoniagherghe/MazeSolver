@@ -37,10 +37,11 @@ for scale in 1 2; do for model in 0 1 2; do for noise in 0 1; do for m in 1 2 3;
   run_case $m $noise $model $scale
 done; done; done; done
 
-# safety net: sprint 95 % of every straight (no margin) and a car 3x faster than expected
+# safety net: no braking margin at all and a car 3x faster than expected
 # when sprinting: every overshoot must brake, back up and still take the right turn
 OUT2="$OUT/emerg"; mkdir -p "$OUT2"
-sed "s/^#define LF_SPRINT_FRAC .*/#define LF_SPRINT_FRAC 0.95f/" "$OUT/Config.h" > "$OUT2/Config.h"
+sed -e "s/^#define LF_APPROACH_UNITS .*/#define LF_APPROACH_UNITS 0/" -e "s/^#define LF_APPROACH_REL .*/#define LF_APPROACH_REL 0.0f/" \
+    "$OUT/Config.h" > "$OUT2/Config.h"
 cp "$OUT/fsl_debug_console.h" "$OUT2/"
 gcc -O1 -Wall -Wno-misleading-indentation -DLF_HOST_SIM -I"$OUT2" -I"$ROOT/include" -o "$OUT/sim" \
     "$HERE/maze_sim.c" "$ROOT/source/maze_lhr.c" "$ROOT/source/path.c" -lm
