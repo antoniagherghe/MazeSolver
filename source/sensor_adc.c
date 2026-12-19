@@ -51,6 +51,18 @@ static const adc_pin_t s_pins[2][8] = {
 };
 
 static bool s_init;
+static bool s_calOk[2];
+
+/* Offset calibration (as LPADC_DoOffsetCalibration in the SDK). Returns false on timeout. */
+static bool adc_calibrate(ADC_Type *adc)
+{
+    uint32_t t0 = Millis();
+    adc->CTRL |= ADC_CTRL_CALOFS_MASK;
+    while ((adc->STAT & ADC_STAT_CAL_RDY_MASK) == 0U) {
+        if ((uint32_t)(Millis() - t0) > 100U) return false;
+    }
+    return true;
+}
 
 static void adc_setup(ADC_Type *adc)
 {
@@ -71,6 +83,9 @@ static void adc_setup(ADC_Type *adc)
 void SensorAdc_Init(void)
 {
     if (s_init) return;
+    /* Turn on VREF (SPC active config bit 0), as NXP's FRDM-MCXN947 ADC examples do.
+       Without it the ADC returns a constant mid-scale value. */
+    SPC0->ACTIVE_CFG1 |= 0x1U;
     CLOCK_SetClkDiv(kCLOCK_DivAdc0Clk, 2U);        /* FRO_HF 48 MHz / 2 */
     CLOCK_AttachClk(kFRO_HF_to_ADC0);
     CLOCK_EnableClock(kCLOCK_Adc0);
@@ -83,6 +98,8 @@ void SensorAdc_Init(void)
 
     adc_setup(ADC0);
     adc_setup(ADC1);
+    s_calOk[0] = adc_calibrate(ADC0);
+    s_calOk[1] = adc_calibrate(ADC1);
     s_init = true;
 }
 
@@ -142,6 +159,8 @@ void SensorAdc_View(void)
     PRINTF("\r\n=== ADC VIEW (0..4095 = 0..3.3 V) ===\r\n");
     PRINTF("These pins are the LM339 OUTPUTS: expect ~0 or ~4095, not a smooth sensor voltage.\r\n");
     PRINTF("'dN' = pin without ADC, digital level N. SW2 = print min/max and reset, SW3 = back.\r\n");
+    PRINTF("ADC0 calibration %s, ADC1 calibration %s, SPC ACTIVE_CFG1=0x%x\r\n",
+           s_calOk[0] ? "OK" : "TIMEOUT", s_calOk[1] ? "OK" : "TIMEOUT", (unsigned)SPC0->ACTIVE_CFG1);
     PRINTF("       idx0  idx1  idx2  idx3  idx4  idx5  idx6  idx7\r\n");
 
     /* digital levels of the non-ADC pins must be read before the ADC pins lose their input buffer */
