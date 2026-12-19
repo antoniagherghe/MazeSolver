@@ -124,6 +124,17 @@ static float pid_step(lf_pid_t *p, int32_t err)
          + LF_KD * (float)(err - oldErr) / (1000.0f * (float)LF_D_WINDOW);
 }
 
+/* spin in place: dir -1 = left, +1 = right. For the first LF_SPIN_KICK_MS after starting
+   (or reversing) both wheels get a short LF_SPIN_KICK_SPEED nudge to break static friction,
+   then drop to sp. Without it the weak wheel (left wheel backward) stays put and the car
+   pivots around it. */
+static void spin_motors(int32_t dir, int32_t sp, uint32_t tSinceStart)
+{
+    if (tSinceStart < LF_SPIN_KICK_MS) sp = LF_SPIN_KICK_SPEED;
+    if (dir < 0) Motors_Set((int16_t)-sp, (int16_t)sp);
+    else         Motors_Set((int16_t)sp, (int16_t)-sp);
+}
+
 /* ---- turn: spin in place toward a side until the line is under the middle ---- */
 typedef enum { SPIN_BUSY, SPIN_DONE, SPIN_TIMEOUT } spin_result_t;
 
@@ -175,12 +186,7 @@ static spin_result_t spin_step(lf_spin_t *s, uint8_t bits, uint32_t now, uint8_t
     uint8_t leading = (s->dir < 0) ? leftEdge : rightEdge;
     if (s->armed && (bits & leading) != 0U) s->approach = true;
 
-    int32_t sp = LF_SPIN_SPEED;
-    if (tp < LF_SPIN_RAMP_MS)
-        sp = LF_SPIN_SPEED / 2 + (int32_t)((LF_SPIN_SPEED - LF_SPIN_SPEED / 2) * (int32_t)tp / LF_SPIN_RAMP_MS);
-    if (s->approach) sp = LF_SPIN_SLOW_SPEED;
-    if (s->dir < 0) Motors_Set((int16_t)-sp, (int16_t)sp);
-    else            Motors_Set((int16_t)sp, (int16_t)-sp);
+    spin_motors(s->dir, s->approach ? LF_SPIN_SLOW_SPEED : LF_SPIN_SPEED, tp);
 
     if (tp > LF_TURN_TIMEOUT_MS) return SPIN_TIMEOUT;
     if (s->armed && tp >= LF_TURN_MIN_MS && centreSees) {
@@ -521,15 +527,15 @@ void LineFollow_Run(void)
                 if (tp >= LF_SCAN_STOP_MS) { scanPhase = 1U; tState = now; }
                 break;
             case 1U:   /* look left */
-                l = -LF_SCAN_SPEED; r = LF_SCAN_SPEED; Motors_Set(l, r);
+                l = -LF_SCAN_SPEED; r = LF_SCAN_SPEED; spin_motors(-1, LF_SCAN_SPEED, tp);
                 if (tp >= LF_SCAN_SIDE_MS) { scanPhase = 2U; tState = now; }
                 break;
             case 2U:   /* look right (twice as far: through the middle to the other side) */
-                l = LF_SCAN_SPEED; r = -LF_SCAN_SPEED; Motors_Set(l, r);
+                l = LF_SCAN_SPEED; r = -LF_SCAN_SPEED; spin_motors(1, LF_SCAN_SPEED, tp);
                 if (tp >= 2U * LF_SCAN_SIDE_MS) { scanPhase = 3U; tState = now; }
                 break;
             case 3U:   /* back to the middle */
-                l = -LF_SCAN_SPEED; r = LF_SCAN_SPEED; Motors_Set(l, r);
+                l = -LF_SCAN_SPEED; r = LF_SCAN_SPEED; spin_motors(-1, LF_SCAN_SPEED, tp);
                 if (tp >= LF_SCAN_SIDE_MS) {
                     /* nothing found: dead end */
                     Motors_Brake();

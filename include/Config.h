@@ -115,7 +115,13 @@
    so a 2 ms noise blip does not end the turn on the old line. */
 #define LF_TURN_LEAVE_MS      40
 #define LF_UTURN_DIR          1     /* U-turn direction: 1 = right (best in the spin test), -1 = left */
-#define LF_SPIN_RAMP_MS       400   /* start at half speed, reach LF_SPIN_SPEED after this (was 200) */
+/* Start nudge: every spin (turns, U-turns, the dead-end scan, also when the scan reverses)
+   starts with both wheels at LF_SPIN_KICK_SPEED for LF_SPIN_KICK_MS to break static
+   friction, then drops to the spin speed. Replaces the old half-speed start ramp, which made
+   the left wheel stall (spin left pivoted around it).
+   Still pivots around one wheel -> raise the speed or the time; jerks/overshoots -> lower. [CALIBRATE] */
+#define LF_SPIN_KICK_SPEED    30    /* % */
+#define LF_SPIN_KICK_MS       80
 #define LF_SPIN_SETTLE_MS     400   /* stand still on the line before following again (was 200) */
 #define LF_TURN_MIN_MS        80    /* turn at least this long before looking for the new line */
 #define LF_TURN_TIMEOUT_MS    7000  /* stop if no line found (a slow U-turn fits) */

@@ -82,6 +82,9 @@ owner wants slow, steady and controlled first.
 
 ## 5. Next steps
 1. Flash feat/spin-turns, run try 1, read the recording, draw the map, compare with the mat.
+   Mat 2026-12-19: spin left stalled and pivoted around the left wheel (weak backward) with
+   the old half-speed start -> every spin now starts with a kick (`LF_SPIN_KICK_SPEED` 30 %
+   for `LF_SPIN_KICK_MS` 80 ms), NOT yet tested on the mat.
    Watch the spin turns: spin left at 13 % / 11 % may stall (both wheels weak direction) ->
    raise `LF_SPIN_SPEED` / `LF_SPIN_SLOW_SPEED`; turn short of / past 90 degrees -> tune
    `LF_INCH_MS` (see Config.h).
