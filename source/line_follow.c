@@ -719,7 +719,8 @@ void LineFollow_Run(void)
                 if (route.segDist + brakeDist < LF_SPRINT_FRAC * expDist) baseTarget = (float)LF_FAST_SPEED;
             }
             if (baseCmd < baseTarget) {
-                baseCmd += (baseCmd < (float)LF_BASE_SPEED) ? LF_ACCEL : LF_SPRINT_ACCEL;
+                /* the explorer starts softly after every stop; the speedster ramps fast */
+                baseCmd += (mode == LFM_SPEEDSTER || baseCmd >= (float)LF_BASE_SPEED) ? LF_SPRINT_ACCEL : LF_ACCEL;
                 if (baseCmd > baseTarget) baseCmd = baseTarget;
             }
             if (baseCmd > baseTarget) { baseCmd -= LF_DECEL; if (baseCmd < baseTarget) baseCmd = baseTarget; }

@@ -177,7 +177,9 @@
 /* Soft start: after every stop the base speed ramps from LF_MIN_SPEED to LF_BASE_SPEED
    (14 -> 18 in ~0.27 s). */
 #define LF_ACCEL              0.03f /* % per loop (2 ms) */
-#define LF_SPRINT_ACCEL       0.1f  /* % per loop above LF_BASE_SPEED: 18 -> 40 in ~0.45 s */
+/* speedster ramp (also its start after a turn, from LF_MIN_SPEED): 14 -> 40 in ~0.26 s.
+   Wheels spin / car jerks -> lower.                                             [CALIBRATE] */
+#define LF_SPRINT_ACCEL       0.2f
 #define LF_DECEL              0.25f /* % per loop: 40 -> 18 in ~0.18 s */
 #define LF_STRAIGHT_BLANK_MS  200   /* after driving straight through a known junction, ignore it */
 /* 1: the speedster drives straight through junctions the route says to pass, without the
@@ -189,7 +191,8 @@
    car lost it. Overshoots the line -> lower the spin speed or raise the settle; rolls past
    the corner before turning -> raise the stop.                                    [CALIBRATE] */
 #define LF_QUICK_STOP_MS      120   /* brake before the spin (kills the forward roll) */
-#define LF_QUICK_SPIN_SPEED   14    /* % (explorer 12; left x LF_SPIN_LEFT_GAIN) */
+#define LF_QUICK_SPIN_SPEED   16    /* % (explorer 12; left x LF_SPIN_LEFT_GAIN). 14 took every
+                                       turn cleanly on the mat; overshoots -> back to 14 */
 #define LF_QUICK_SETTLE_MS    80    /* brake on the new line, then follow */
 /* A junction, or the line ending under the bar, only counts as the next route event after
    this part of the explorer's distance to it. Earlier = a wobble or the bar crossing a line

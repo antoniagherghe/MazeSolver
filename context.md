@@ -101,6 +101,19 @@ owner wants slow, steady and controlled first.
   the distance gate and the branch check above (sim scenario 24). Confirm with the run.
   The map drew a junction visited twice (into a dead end and back) at two places: now
   the return retraces the way in, and the labels are the speedster's route steps.
+- 2026-12-19 23:32 (`tools/runs/2026-12-19_233232.*`; the sector had been overwritten by
+  someone else's firmware, so a new explorer run first): explorer run 1 finished (57.3 s),
+  but on the way back from the step-6 dead end it drove through the T junction without
+  seeing it (way back 978 ms vs 530 in; normally SHORTER). Course_Simplify merged the T with
+  the next junction (left branch + straight), which dropped "step 7 straight" from the
+  route; the speedster (run 2) took the route's next step there, a left, into the dead end
+  (the bug seen on the mat), then went off route and finished on explorer rules (43.7 s).
+  Fix: `repair_missed_returns` in course.c puts the missed junction back (turn S) when the
+  junction after a dead end shows an exit the first one cannot have on the way back AND
+  the way back took > way in + 200 ms. The route on the board was rebuilt this way (17
+  steps, same as the earlier good route) and written at 0x1FC000. While still on route, the
+  speedster was only ~10 % faster per straight: it now ramps 0.2 %/loop also after turns
+  (`LF_SPRINT_ACCEL`), quick spin 16 %.
 - At start-up, with a debugger connected, the car prints the stored course
   (`#COURSE BEGIN ... #COURSE END`). `tools/course_map.py` turns that text into an HTML map.
 - `DEBUG_PRINT 0`: semihosting prints stop the car when the debugger is unplugged. Turn on only
@@ -144,7 +157,8 @@ owner wants slow, steady and controlled first.
    of left and right junction turns -> tune `LF_SPIN_LEFT_GAIN`; set `LF_SPIN_90_MS` to the
    real left 90-degree time; check dead ends are 'D' and corners 'C'.
    Turn short of / past 90 degrees -> tune `LF_INCH_MS` (see Config.h).
-2. Speedster (SW3) with distance sprint + route gate: NOT yet flashed (car unplugged).
+2. Speedster (SW3) with distance sprint, route gate, repaired route: flashed 2026-12-19
+   23:45, NOT yet tested on the mat.
    Watch: the spin overshooting the line (`LF_QUICK_SPIN_SPEED`, `LF_QUICK_SETTLE_MS`), the
    car rolling past a corner before it spins (`LF_QUICK_STOP_MS`), overshoot at 30 %
    (`LF_KD`, `LF_SPRINT_FRAC`), off route (the map's run table, then the raw run).
