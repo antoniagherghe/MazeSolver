@@ -6,7 +6,7 @@
  *    The PID keeps it at LF_TARGET_POS. With S14/S15 ignored there is a blind gap at
  *    positions 2-3, just left of the centre, so the target sits on sensor 4: the line
  *    stays visible on a straight instead of flickering in and out of the gap.
- *  - Junction: a branch (both sensors on one edge, or an edge sensor plus the centre)
+ *  - Junction: a branch (BOTH sensors of one edge: a crooked line alone never covers both)
  *    while the line was centred, or all sensors black, for LF_JUNC_CONFIRM loops.
  *    While deciding, the PID only looks at the middle sensors, so it does not swerve
  *    toward the branch.
@@ -20,6 +20,7 @@
  *    The new line always enters from the turn side, so the old line (moving out on the
  *    other side) is never taken for the new one.
  *  - After a turn or a straight crossing, junctions are ignored for LF_JUNC_BLANK_MS.
+ *  - No line (and not in the gap) for LF_LOST_MS before it counts as lost.
  *  - Line lost while running: a branch seen (line centred) in the last LF_EDGE_MEMORY_MS =
  *    missed corner, spin toward it (left first). Else lost at the edge = spin toward it.
  *    Else dead end = U-turn to the left.
@@ -45,8 +46,8 @@ typedef struct {
     uint8_t left, right, centre, wide;
     uint8_t target;             /* the sensor the PID keeps the line on: a turn stops there */
     bool hasGap;
-    int32_t gapCenter;          /* position reported while the line hides in the gap */
     uint8_t gapEdge;            /* the used sensors right next to the gap */
+    int32_t gapCenter;          /* position reported while the line hides in the gap */
 } lf_masks_t;
 
 typedef struct {
@@ -72,6 +73,7 @@ typedef struct {
     bool seenLeft, seenRight, seenStraight;
     int8_t turnDir;             /* -1 left, +1 right */
     spin_phase_t phase;
+    bool entryClear;            /* spin: the turn-side sensors have been white since it began */
     int16_t l, r;
 } lf_t;
 
@@ -101,21 +103,21 @@ static uint8_t line_position(uint8_t bits, int32_t *pos)
     return n;
 }
 
-/* centre of the ignored sensors (pos units) and the sensors right next to them */
-static bool gap_info(uint8_t valid, int32_t *center, uint8_t *edge)
+/* the ignored sensors in the middle of the bar (the gap): the sensors on both sides of it,
+   and where a line hidden in it is assumed to be (its centre: steering firmly back toward
+   it worked better in the simulator than assuming it just slipped in). */
+static bool gap_info(lf_masks_t *m)
 {
-    int32_t sum = 0, lo = 99, hi = -1;
-    uint8_t n = 0;
+    int32_t lo = 99, hi = -1;
     for (int32_t i = 0; i < 8; i++) {
-        if ((valid & (1U << i)) == 0U) {
-            sum += i * 1000 - 3500; n++;
+        if ((m->valid & (1U << i)) == 0U) {
             if (i < lo) lo = i;
             if (i > hi) hi = i;
         }
     }
-    if (n == 0U || lo == 0 || hi == 7) return false;   /* no gap, or the gap is at an edge */
-    *center = sum / n;
-    *edge   = (uint8_t)(((1U << (lo - 1)) | (1U << (hi + 1))) & valid);
+    if (hi < 0 || lo == 0 || hi == 7) return false;    /* no gap, or the gap is at an edge */
+    m->gapEdge   = (uint8_t)(((1U << (lo - 1)) | (1U << (hi + 1))) & m->valid);
+    m->gapCenter = (lo + hi) * 500 - 3500;
     return true;
 }
 
@@ -131,8 +133,8 @@ static lf_masks_t make_masks(void)
     m.wide   = (uint8_t)(MIDDLE_WIDE & m.valid);
     m.target = (uint8_t)((1U << ((LF_TARGET_POS + 4000) / 1000)) & m.valid);
     if (m.target == 0U) m.target = m.centre;
-    m.gapCenter = 0; m.gapEdge = 0;
-    m.hasGap = gap_info(m.valid, &m.gapCenter, &m.gapEdge);
+    m.gapEdge = 0; m.gapCenter = 0;
+    m.hasGap = gap_info(&m);
     return m;
 }
 
@@ -180,6 +182,7 @@ static void start_spin(lf_t *lf, uint32_t now, int8_t dir, const char *why)
 {
     lf->st = ST_SPIN;
     lf->phase = SPIN_STOP;
+    lf->entryClear = false;
     lf->tState = lf->tSpin = now;
     lf->turnDir = dir;
     lf->integ = 0.0f;
@@ -214,18 +217,17 @@ static bool is_centred(const lf_t *lf)
     return off <= (float)LF_JUNC_MAX_OFF;
 }
 
-/* a branch on one side: both sensors of that edge, or the edge plus the centre */
-static bool branch_on(uint8_t bits, uint8_t edge, uint8_t centre)
+/* a branch on one side: BOTH sensors of that edge. The line itself (held between
+   sensors 4 and 5) never covers both; a crooked line or a flicker can put it on one. */
+static bool branch_on(uint8_t bits, uint8_t edge)
 {
-    uint8_t e = (uint8_t)(bits & edge);
-    if (e == 0U) return false;
-    return (e == edge) || ((bits & centre) != 0U);
+    return edge != 0U && (bits & edge) == edge;
 }
 
 static bool junction_seen(lf_t *lf, const lf_masks_t *m, uint8_t bits, uint8_t n, uint32_t now)
 {
     if (time_before(now, lf->tBlankEnd)) { lf->juncCount = 0; return false; }
-    bool branch = branch_on(bits, m->left, m->centre) || branch_on(bits, m->right, m->centre);
+    bool branch = branch_on(bits, m->left) || branch_on(bits, m->right);
     if ((branch && is_centred(lf)) || n == m->count) lf->juncCount++;
     else lf->juncCount = 0;
     return lf->juncCount >= LF_JUNC_CONFIRM;
@@ -278,20 +280,24 @@ static void step_run(lf_t *lf, const lf_masks_t *m, uint8_t bits, uint8_t n, int
     uint8_t edges = (uint8_t)(bits & (m->left | m->right));
     /* remember branches (not the line itself drifting to an edge) for a missed corner */
     if (is_centred(lf)) {
-        if (branch_on(bits, m->left, m->centre))  lf->tLeftEdge = now;
-        if (branch_on(bits, m->right, m->centre)) lf->tRightEdge = now;
+        if (branch_on(bits, m->left))  lf->tLeftEdge = now;
+        if (branch_on(bits, m->right)) lf->tRightEdge = now;
     }
 
-    /* line inside the gap of ignored sensors: it was just next to it */
-    bool inGap = false;
     /* line inside the gap of ignored sensors: it vanished from a sensor next to the gap,
        not from the outermost ones (then it left the bar) */
+    bool inGap = false;
     bool fromGapEdge = (lf->lastBits & m->gapEdge) != 0U && (lf->lastBits & 0x81U) == 0U;
     if (n == 0U && m->hasGap && fromGapEdge && (uint32_t)(now - lf->tSeen) < LF_GAP_MS) {
         pos = m->gapCenter; inGap = true;
     }
 
-    if (n == 0U && !inGap) { line_lost(lf, now); return; }
+    if (n == 0U && !inGap) {
+        /* a short blank (uneven ink, a flicker) is not a lost line: keep going as we were */
+        if ((uint32_t)(now - lf->tSeen) < LF_LOST_MS) return;
+        line_lost(lf, now);
+        return;
+    }
     if (n == m->count)     { drive(lf, LF_BASE_SPEED, LF_BASE_SPEED); return; }  /* all black: straight on */
 
     if (!inGap) { lf->tSeen = now; lf->lastBits = bits; }
@@ -324,10 +330,22 @@ static void decide_junction(lf_t *lf, const lf_masks_t *m, uint8_t bits, uint8_t
     else                       start_spin(lf, now, -1, "UTURN");
 }
 
-/* creep straight so the wheels end up over the junction, note the branches */
+/* creep across the junction without veering: keep the wheel balance the PID learned
+   (its I term, e.g. one weaker motor) and steer on the line itself while no branch is
+   under the bar */
+static void creep_drive(lf_t *lf, const lf_masks_t *m, uint8_t bits, uint8_t n, int32_t pos)
+{
+    float corr = LF_KI * lf->integ / 1000.0f;
+    if (n > 0U && (bits & (m->left | m->right)) == 0U)
+        corr += LF_KP * (float)(pos - LF_TARGET_POS) / 1000.0f;
+    drive(lf, clamp16((int32_t)((float)LF_INCH_SPEED + corr), -LF_MAX_SPEED, LF_MAX_SPEED),
+              clamp16((int32_t)((float)LF_INCH_SPEED - corr), -LF_MAX_SPEED, LF_MAX_SPEED));
+}
+
+/* creep so the wheels end up over the junction, note the branches */
 static void step_junction(lf_t *lf, const lf_masks_t *m, uint8_t bits, uint8_t n, int32_t pos, uint32_t now)
 {
-    drive(lf, LF_INCH_SPEED, LF_INCH_SPEED);
+    creep_drive(lf, m, bits, n, pos);
     /* a branch counts after LF_BRANCH_CONFIRM loops in a row: one flicker is not a branch */
     lf->leftCount  = (bits & m->left)  ? (uint8_t)(lf->leftCount + 1U)  : 0U;
     lf->rightCount = (bits & m->right) ? (uint8_t)(lf->rightCount + 1U) : 0U;
@@ -386,8 +404,11 @@ static void step_spin(lf_t *lf, const lf_masks_t *m, uint8_t bits, uint8_t n, in
         if (tp < LF_SPIN_RAMP_MS)
             sp = LF_SPIN_SPEED / 2 + ((LF_SPIN_SPEED - LF_SPIN_SPEED / 2) * (int32_t)tp) / LF_SPIN_RAMP_MS;
         spin_drive(lf, sp);
+        /* the new line must ARRIVE on the turn-side sensors: whatever was under them when
+           the spin began (e.g. the straight line after the car veered) must leave first */
         uint8_t entry = (lf->turnDir < 0) ? m->left : m->right;
-        if (tp >= LF_TURN_MIN_MS && (bits & entry) != 0U) { lf->phase = SPIN_ALIGN; lf->tState = now; }
+        if ((bits & entry) == 0U) lf->entryClear = true;
+        if (tp >= LF_TURN_MIN_MS && lf->entryClear && (bits & entry) != 0U) { lf->phase = SPIN_ALIGN; lf->tState = now; }
         break;
     }
     case SPIN_ALIGN:
@@ -494,6 +515,7 @@ void LineFollow_Run(void)
             continue;
         }
 
+        /* no filtering: during a spin the line is under a sensor for only 1-2 readings */
         uint8_t bits = Sensors_ReadLine();
         int32_t pos = 0;
         uint8_t n = line_position(bits, &pos);

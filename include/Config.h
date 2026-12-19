@@ -120,6 +120,9 @@
 /* Ignored sensors leave a gap. A line that vanishes from a sensor next to the gap
    (1 or 4) is taken to be inside it, for at most this long. */
 #define LF_GAP_MS             150
+/* No line at all (and not in the gap) this long before it counts as lost: rides over
+   uneven ink and flicker. */
+#define LF_LOST_MS            30
 
 /* Finish: the end of the track is a big black rectangle. All sensors black for
    this long = finish, the car stops. A crossing line passes much faster.

@@ -6,10 +6,11 @@
  *
  * Build (from the repo root):
  *   cc -O2 -DDEBUG_PRINT=1 -Iinclude -Itools/sim tools/lf_sim.c source/line_follow.c -lm -o lf_sim
- * Run:  ./lf_sim            all tracks, 200 random cars each, creep within +-30 %
- *       ./lf_sim 0.5        same with the creep within +-50 % (badly calibrated)
- *       ./lf_sim 0.3 0.1    creep +-30 %, wheels up to 10 % mismatched (car pulls to one side)
- *       ./lf_sim <track> <seed> <bias>   one run with the trace
+ * Run:  ./lf_sim              all tracks, 200 random cars each, creep within +-30 %
+ *       ./lf_sim 0.5          same with the creep within +-50 % (badly calibrated)
+ *       ./lf_sim 0.3 0.1      creep +-30 %, wheels up to 10 % mismatched (car pulls to one side)
+ *       ./lf_sim 0.3 0.1 1    same on hand-drawn lines (even width, wobbly, slightly tilted)
+ *       ./lf_sim -t <track> <seed> [bias] [hand]   one run with the trace
  */
 #include "board_io.h"
 #include "Config.h"
@@ -25,6 +26,11 @@ typedef struct { double x1, y1, x2, y2; } seg_t;
 typedef struct { const char *name; int nseg; seg_t seg[16]; double fx1, fy1, fx2, fy2; } track_t;
 
 #define LINE_W 19.0
+
+/* hand-drawn lines (./lf_sim ... 1): even width, but not straight: each line wobbles
+   sideways and is slightly tilted, so corners are not exactly 90 degrees */
+static int hand;
+static struct { double w, wobAmp, wobLen, tilt; } ink;
 static const track_t TRACKS[] = {
     /* left and right L-corners */
     { "corners", 5, { {0,0,0,600}, {0,600,500,600}, {500,600,500,1100}, {500,1100,0,1100}, {0,1100,0,1500} },
@@ -45,15 +51,25 @@ static const track_t TRACKS[] = {
 #define NTRACKS ((int)(sizeof TRACKS / sizeof TRACKS[0]))
 
 static const track_t *trk;
+/* one segment: along = coordinate along it, across = distance from its axis */
+static int on_segment(int i, double x, double y)
+{
+    const seg_t *s = &trk->seg[i];
+    int vertical = s->x1 == s->x2;
+    double along = vertical ? y : x, across = vertical ? x - s->x1 : y - s->y1;
+    double lo = vertical ? fmin(s->y1, s->y2) : fmin(s->x1, s->x2);
+    double hi = vertical ? fmax(s->y1, s->y2) : fmax(s->x1, s->x2);
+    double h = (hand ? ink.w : LINE_W) / 2.0;
+    if (hand) {
+        double ph = i * 1.7, mid = (lo + hi) / 2;
+        across -= ink.wobAmp * sin(2 * M_PI * along / ink.wobLen + ph)  /* wobbly line */
+                + ink.tilt * ((i % 2) ? 1 : -1) * (along - mid);         /* slightly tilted */
+    }
+    return along >= lo - h && along <= hi + h && fabs(across) <= h;
+}
 static int on_line(double x, double y)
 {
-    double h = LINE_W / 2.0;
-    for (int i = 0; i < trk->nseg; i++) {
-        const seg_t *s = &trk->seg[i];
-        double xl = fmin(s->x1, s->x2) - h, xh = fmax(s->x1, s->x2) + h;
-        double yl = fmin(s->y1, s->y2) - h, yh = fmax(s->y1, s->y2) + h;
-        if (x >= xl && x <= xh && y >= yl && y <= yh) return 1;
-    }
+    for (int i = 0; i < trk->nseg; i++) if (on_segment(i, x, y)) return 1;
     return x >= trk->fx1 && x <= trk->fx2 && y >= trk->fy1 && y <= trk->fy2;
 }
 static double dist_to_track(double x, double y)
@@ -159,7 +175,14 @@ uint8_t Sensors_ReadLine(void)
         if (rnd() < car.flicker) b = !b;
         if (b) v |= (uint8_t)(1U << i);
     }
-    return v & Sensors_ValidMask();
+    v &= Sensors_ValidMask();
+    if (getenv("SIMDUMP") && car.t >= atof(getenv("SIMDUMP")) && car.t <= atof(getenv("SIMDUMP")) + 1.0) {
+        static uint8_t last = 0xFF;
+        if (v != last) { printf("   %6.3f th=%4.0f bits=", car.t, car.th * 180 / M_PI);
+            for (int i = 0; i < 8; i++) putchar((v >> i) & 1 ? '1' : '0'); printf(" vl=%4.0f vr=%4.0f\n", car.vl, car.vr); }
+        last = v;
+    }
+    return v;
 }
 void Motors_Set(int16_t l, int16_t r) { car.cl = l * car.mmPerPct * (1 + car.bias); car.cr = r * car.mmPerPct * (1 - car.bias); car.mode = (l || r) ? 0 : 1; }
 void Motors_Stop(void) { car.cl = car.cr = 0; car.mode = 1; }
@@ -192,6 +215,10 @@ static int run(int t, unsigned seed)
     double creepS = LF_INCH_MS / 1000.0 + 0.06 + 0.03;   /* creep + motor lag + braking */
     car.mmPerPct = car.barAhead * (1.0 + (rnd() - 0.5) * 2 * calErr) / (LF_INCH_SPEED * creepS);
     car.flicker  = 0.002;
+    ink.w = 12 + rnd() * 13;               /* 12..25 mm, the same along the whole track */
+    ink.wobAmp = rnd() * 8;                /* up to +-8 mm sideways */
+    ink.wobLen = 150 + rnd() * 250;        /* over 15..40 cm */
+    ink.tilt = (rnd() - 0.5) * 0.10;       /* up to ~3 degrees off */
     car.bias     = (rnd() - 0.5) * 2 * motorBias;
     car.x = (rnd() - 0.5) * 6; car.y = 0;
     car.th = M_PI / 2 + (rnd() - 0.5) * 0.08;
@@ -207,9 +234,15 @@ static int run(int t, unsigned seed)
 
 int main(int argc, char **argv)
 {
-    if (argc == 2 || argc == 3) calErr = atof(argv[1]);
-    if (argc == 3) motorBias = atof(argv[2]);
-    if (argc >= 4) { verbose = 1; calErr = 0.3; motorBias = atof(argv[3]); return run(atoi(argv[1]), (unsigned)atoi(argv[2])) ? 0 : 1; }
+    if (argc >= 4 && strcmp(argv[1], "-t") == 0) {      /* -t track seed [bias] [hand] */
+        verbose = 1;
+        if (argc >= 5) motorBias = atof(argv[4]);
+        if (argc >= 6) hand = atoi(argv[5]);
+        return run(atoi(argv[2]), (unsigned)atoi(argv[3])) ? 0 : 1;
+    }
+    if (argc >= 2) calErr = atof(argv[1]);
+    if (argc >= 3) motorBias = atof(argv[2]);
+    if (argc >= 4) hand = atoi(argv[3]);
     int total = 0, ok = 0;
     for (int t = 0; t < NTRACKS; t++) {
         int good = 0;
