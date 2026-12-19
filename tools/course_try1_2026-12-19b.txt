@@ -1,0 +1,11 @@
+# Read from flash 2026-12-19 ~22:20 (format v1) after the feat/spin-turns + kick run.
+# Only the last run was kept: J L (left + straight open) after 652 ms, then "finish" 2.5 s
+# later, most likely the car lifted off the mat (lifted = all black). Not the full track.
+#COURSE BEGIN
+#COURSE RAW 2
+E 0 J L LS- 652
+E 1 F S --- 2548
+#COURSE PLAN 2
+E 0 J L LS- 652
+E 1 F S --- 2548
+#COURSE END

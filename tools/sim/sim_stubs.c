@@ -2,11 +2,14 @@
  * Build and run from the repo root:  tools/sim/run.sh   (all scenarios)
  * Each scenario feeds sensor bits (line order, bit 0 = left, sensors 2-3 ignored, 0x30 =
  * line centred under sensors 4-5) and reacts to the motor commands (e.g. "arc left").
- *  1 left 90 corner        2 dead end (old script)     3 right branch + straight
+ *  1 left 90 corner        2 dead end: spin LEFT ~180 deg   3 right branch + straight
  *  4 finish                5 crossroads (takes left)   6 sharp curve, no junction
  *  7 right 90 corner       8 drift onto sensor 6, no junction
- *  9 10 ms dropout ignored 10 corner seen by sensor 0 only  11 real dead end (scan, U-turn)
- * 12 drifted line found by the scan   13 all black right after a turn: no junction
+ *  9 10 ms dropout ignored 10 corner seen by sensor 0 only  11 no line at all: spin times out
+ * 12 drifted line: the left spin finds it at once (no event) 13 all black right after a turn
+ * 15 left corner hidden by the after-turn blank: the line ends, the left spin finds it = CORNER
+ * 16 right corner missed: right branch seen just before the loss -> spin RIGHT = CORNER
+ * 17 skewed junction: left branch only during the confirm samples, gone at the creep -> LEFT
  * 14 crossroads, spin left: a 4 ms white blip while still on the straight line must not
  *    end the turn there (it must leave the old line, then find the left branch)
  * Turns are a spin in place (L = -R): the scripts start their "turning" timeline at the
@@ -25,8 +28,8 @@ uint8_t Sensors_ReadLine(void){
   if (scen==1){ /* left 90 corner */
     if (ms<2000) b=C; else if(ms<2040) b=0x33; else if (phase==0 && L==R) b=0x03;
     else { if(!phase){phase=1;tPhase=ms;} uint32_t d=ms-tPhase; b = d<300?0: d<320?0x01: d<340?0x03: d<360?0x02: C; }
-  } else if (scen==2){ /* dead end, U-turn right: line comes in from the right */
-    if (ms<2000) b=C; else { if(!phase){ if(L>0&&R<0){phase=1;tPhase=ms;} b=0;} else { uint32_t d=ms-tPhase; b = d<900?0: d<920?0x80: d<940?0xC0: d<960?0x60: C; } }
+  } else if (scen==2){ /* dead end, spin left ~180 deg: the line it came on enters from the left */
+    if (ms<2000) b=C; else { if(!phase){ if(L<0&&R>0){phase=1;tPhase=ms;} b=0;} else { uint32_t d=ms-tPhase; b = d<1900?0: d<1920?0x01: d<1960?0x03: C; } }
   } else if (scen==3){ /* right branch + straight */
     if (ms<2000) b=C; else if (ms<2040) b=0xF0; else b=C;
   } else if (scen==4){ /* finish */
@@ -57,6 +60,24 @@ uint8_t Sensors_ReadLine(void){
     if (ms<2000) b=C; else if(ms<2040) b=0x33; else if (phase==0 && L==R) b=0x03;
     else { if(!phase){phase=1;tPhase=ms;} uint32_t d=ms-tPhase; b = d<300?0: d<320?0x01: d<340?0x03: d<400?C: d<440?0xF3: C; }
   }
+  else if (scen==15){ /* right turn, then 100 ms later a left corner (inside the blank) */
+    if (ms<2000) b=C; else if(ms<2040) b=0xF0; else if (phase==0 && L==R) b=0xC0;
+    else if (phase==0 || phase==1) { if(!phase){phase=1;tPhase=ms;} uint32_t d=ms-tPhase;
+      b = d<250?0: d<270?0x80: d<290?0xC0: d<900?C: d<940?0x33: 0;   /* corner: the bar leaves branch and line together */
+      if (d>=1000 && L<0 && R>0){phase=2;tPhase=ms;} }
+    else { uint32_t d=ms-tPhase; b = d<700?0: d<720?0x01: d<760?0x03: C; }
+  }
+  else if (scen==16){ /* right corner missed (inside the blank): branch on sensor 7, line ends */
+    if (ms<2000) b=C; else if(ms<2040) b=0x33; else if (phase==0 && L==R) b=0x03;
+    else if (phase==0 || phase==1) { if(!phase){phase=1;tPhase=ms;} uint32_t d=ms-tPhase;
+      b = d<300?0: d<320?0x01: d<340?0x03: d<900?C: d<940?0xB0: 0;
+      if (d>=1000 && L>0 && R<0){phase=2;tPhase=ms;} }
+    else { uint32_t d=ms-tPhase; b = d<700?0: d<720?0x80: d<760?0xC0: C; }
+  }
+  else if (scen==17){ /* skewed junction: left branch shows for 12 ms first, then only the right */
+    if (ms<2000) b=C; else if (ms<2012) b=0x31; else if (ms<2040) b=0xB0; else if (phase==0 && L==R) b=C;
+    else { if(!phase){phase=1;tPhase=ms;} uint32_t d=ms-tPhase; b = d<60?C: d<100?0x60: d<120?0xC0: d<300?0: d<320?0x01: d<340?0x03: C; }
+  }
   else if (scen==14){ /* crossroads, then a noise blip at the start of the left spin */
     if (ms<2000) b=C; else if (ms<2030) b=0xF3; else if (phase==0 && !(L<0 && R>0)) b=C;
     else { if(!phase){phase=1;tPhase=ms;} uint32_t d=ms-tPhase; b = d<100?C: d<104?0: d<200?C: d<240?0x60: d<280?0xC0: d<500?0: d<540?0x01: d<580?0x03: C;
@@ -70,4 +91,4 @@ void Motors_Set(int16_t l,int16_t r){ if((l!=L||r!=R) && getenv("MV")) printf(" 
 void Motors_Stop(void){L=R=0;} void Motors_Brake(void){L=R=0;}
 void PrintBits(uint8_t v){ for(int i=0;i<8;i++) putchar((v>>i)&1?'1':'0'); }
 void LineFollow_Run(void);
-int main(int c,char**v){ scen=atoi(v[1]); tEnd=4*(scen==2?5000:4000); LineFollow_Run(); }
+int main(int c,char**v){ scen=atoi(v[1]); tEnd=4*((scen==2||scen>=15)?6000:4000); LineFollow_Run(); }

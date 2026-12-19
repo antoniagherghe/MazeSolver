@@ -93,7 +93,7 @@ Set `APP_MODE` in `include/Config.h`, then build and debug:
 |---|---|
 | `APP_MODE_HWTEST` | Red LED blinks, prints both sensor groups, SW2 runs a 7-step motor test (lift the wheels!) |
 | `APP_MODE_CALIB` | Live view of both sensor groups for tuning RV1/RV2. SW2 = one-sweep auto-detect that prints the `SENSOR_*` lines for `Config.h`. SW3 = ADC view: the 10 sensor pins that have an ADC channel as 0..4095 (SW2 there = min/max). These pins are LM339 outputs, so expect ~0 or ~4095; the real sensor voltage is only on the LM339 inputs (multimeter) |
-| `APP_MODE_LINEFOLLOW` | Slow, steady PID line follower for a 90-degree-turn course with left priority. The PID also steers the creep across junctions (on the centre sensors only). Every turn (junction, corner, dead end) stops, spins in place toward that side until the line is under the middle of the bar, then drives forward with a soft start; no fixed 90/180-degree angles. Stops on the finish rectangle. **SW2 = try 1**: learns the course and saves the shortest route (dead ends removed) to flash; LED blinks slowly when saved, fast if saving failed. **SW3 = try 2**: replays the route (no dead ends; sprinting and straight-through are built in but off for now). Either button stops. At power-up the LED blinks 3 times if a course is stored |
+| `APP_MODE_LINEFOLLOW` | Slow, steady PID line follower for a 90-degree-turn course with left priority. The PID also steers the creep across junctions (on the centre sensors only). Every turn (junction, corner, dead end) stops, spins in place toward that side until the line is under the middle of the bar, then drives forward with a soft start; no fixed 90/180-degree angles. When the line ends under the bar the car spins left only (dead end = 180, missed corner = 90). Press SW2 to stop before lifting the car (lifted, it reads all black like the finish). Stops on the finish rectangle. **SW2 = try 1**: learns the course and saves the shortest route (dead ends removed) to flash; LED blinks slowly when saved, fast if saving failed. **SW3 = try 2**: replays the route (no dead ends; sprinting and straight-through are built in but off for now). Either button stops. At power-up the LED blinks 3 times if a course is stored |
 | `APP_MODE_SPINTEST` | Spin / U-turn and wheel-balance tests (SW2 next test, SW3 repeat), see `source/spin_test.c` |
 | `APP_MODE_MAZE` | SW2 = try 1 (learn the maze, store the shortest path), SW3 = try 2 (fast replay) |
 
@@ -134,7 +134,8 @@ source/calib.c       Sensor calibration mode
 source/course.c      Course memory: recording, dead-end removal (host-testable)
 source/course_flash.c  Stores the course plan in flash (ROM flash API, drivers/fsl_flash.*)
 source/spin_test.c   Spin / wheel-balance test mode
-tools/course_map.py  Draws the course try 1 recorded (car prints it at start-up when a debugger is connected)
+tools/course_read.py Reads the stored course over USB (plan + last 7 runs, spin times): python3 tools/course_read.py -o course.txt
+tools/course_map.py  Draws the course try 1 recorded (from course_read.py, or printed at start-up with a debugger)
 source/sensor_adc.c  Register-level LPADC readout of the sensor pins (ADC view)
 source/line_follow.c PD line follower
 source/maze_run.c    Maze runner: junction detection, turns, try 1 / try 2

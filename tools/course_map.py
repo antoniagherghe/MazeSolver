@@ -21,6 +21,9 @@ def parse(text):
     recs, cur = {}, None
     for line in text.splitlines():
         line = line.strip()
+        if line.startswith('#COURSE') and not re.match(r'#COURSE (RAW|PLAN) ', line):
+            cur = None                  # BEGIN / END / older runs ("RUN n"): not drawn
+            continue
         m = re.match(r'#COURSE (RAW|PLAN) (\S+)', line)
         if m:
             cur = m.group(1); recs[cur] = [] if m.group(2) != 'none' else None

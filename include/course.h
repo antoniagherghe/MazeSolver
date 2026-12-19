@@ -25,7 +25,7 @@ typedef struct {
     char     turn;      /* 'L', 'S', 'R' or 'B' (U-turn) */
     uint8_t  reserved;
     uint16_t segMs;     /* driving time from the previous event to this one, at learn speed */
-    uint16_t reserved2;
+    uint16_t spinMs;    /* how long the spin of this turn took to find the line (0 = none) */
 } crs_event_t;          /* 8 bytes */
 
 typedef struct {
@@ -34,6 +34,8 @@ typedef struct {
     uint16_t    count;      /* events in ev[] */
     uint16_t    rawCount;   /* events recorded before simplifying (info) */
     uint16_t    deadLeft;   /* dead ends that could not be removed (should be 0) */
+    uint16_t    seq;        /* run number (raw recordings in flash, newest = highest) */
+    uint16_t    reserved;
     uint32_t    crc;        /* CRC32 of everything after this field */
     crs_event_t ev[CRS_MAX_EVENTS];
 } crs_plan_t;
@@ -45,10 +47,12 @@ uint16_t Course_Simplify(crs_plan_t *p);
 void     Course_Seal(crs_plan_t *p);         /* sets magic, version and CRC */
 bool     Course_IsValid(const crs_plan_t *p);
 
-/* flash storage (course_flash.c): two records in one sector,
-   raw = everything try 1 recorded (for the map), plan = route for try 2.
-   Pass NULL for a record that should be stored as empty. */
+/* flash storage (course_flash.c), one 8 KB sector: slot 0 = plan (route for try 2),
+   slots 1..7 = the last 7 raw recordings of try 1 (for the map), each with a run number.
+   Course_Save adds raw as a new recording (overwriting the oldest) and replaces the plan,
+   or keeps the stored plan when plan is NULL. */
 bool     Course_Save(const crs_plan_t *raw, const crs_plan_t *plan);   /* erase + program + verify */
+/* raw = the newest recording */
 void     Course_Load(crs_plan_t *raw, bool *rawOk, crs_plan_t *plan, bool *planOk);
 
 /* prints both records in a machine-readable form (for drawing the map) */

@@ -38,24 +38,28 @@ re-import the root folder as the IDE project; not done yet.)
 - Compile check without the IDE: `./build.sh` on the Mac (IDE toolchain), or any
   `arm-none-eabi-gcc` / `clang --target=thumbv8m.main-none-eabi` with the project headers.
 - PC simulation and unit tests: `tools/sim/run.sh` (needs only gcc). 13 scripted scenarios
-  (corners, junctions, crossroads, dead end + scan, finish, noise, false junctions after a
+  (corners, junctions, crossroads, dead end (left spin, classified by spin time), missed corners, skewed junction, finish, noise, false junctions after a
   turn) plus dead-end removal tests. Add a scenario to `tools/sim/sim_stubs.c` for every bug
   found on the mat. Build define `LF_HOST_SIM` skips hardware register access.
 - Flash: in the IDE, Project > Build Project, then Run > Debug Last Launched (MCU-LINK
   CMSIS-DAP; answer "Yes" to the MCXN947 vs MCXN947VDFT mismatch), Resume, then Terminate.
   The owner then unplugs USB-C and presses SW1. Flashing keeps the stored course (flash
   hashing, only program sectors are rewritten).
-- Read the course: start a debug session and Resume; the car prints `#COURSE BEGIN` ...
+- Read the course: `python3 tools/course_read.py -o course.txt` (LinkServer flash dump over
+  USB, no debug session; plan + the last 7 runs with spin times). Or: start a debug session
+  and Resume; the car prints `#COURSE BEGIN` ...
   `#COURSE END` in the Console. Save it to a text file and run
   `python3 tools/course_map.py console.txt -o map.html`.
 
 ## Code map (main parts)
-- `source/line_follow.c`: state machine IDLE/ARMING/RUN/JUNCTION/TURN/SCAN/DONE. RUN = PID +
+- `source/line_follow.c`: state machine IDLE/ARMING/RUN/JUNCTION/TURN/DONE. RUN = PID +
   junction detection; JUNCTION = creep and note exits, decide (left priority, or the plan in
-  try 2); TURN = stop, spin in place toward the side until the line is under sensors 4-5, settle (every turn: junction, corner, U-turn, lost line); SCAN = look left
-  and right before calling a dead end.
+  try 2); TURN = stop, spin in place toward the side until the line is under sensors 4-5, settle (every turn: junction, corner, U-turn,
+  lost line). A lost line near the middle spins left and the spin time tells drift /
+  corner / dead end (`classify_lost`).
 - `source/course.c` (pure, host-testable): event recording, `Course_Simplify` (dead-end
-  removal), CRC, dump. `source/course_flash.c`: raw recording + plan in flash.
+  removal), CRC, dump. `source/course_flash.c`: plan + the last 7 raw runs in flash
+  (`tools/course_read.py` reads them over USB).
 - `source/board_io.c`: sensors (`Sensors_ReadLine` applies polarity, ignore mask, order),
   `Motors_Set` (min duty, weak-direction gain, channel mapping), buttons, LED, `Millis()`.
 - `source/spin_test.c`, `source/calib.c`, `source/sensor_adc.c`, `source/hw_test.c`: test modes.
