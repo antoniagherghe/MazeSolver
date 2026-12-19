@@ -93,7 +93,8 @@ Set `APP_MODE` in `include/Config.h`, then build and debug:
 |---|---|
 | `APP_MODE_HWTEST` | Red LED blinks, prints both sensor groups, SW2 runs a 7-step motor test (lift the wheels!) |
 | `APP_MODE_CALIB` | Live view of both sensor groups for tuning RV1/RV2. SW2 = one-sweep auto-detect that prints the `SENSOR_*` lines for `Config.h`. SW3 = ADC view: the 10 sensor pins that have an ADC channel as 0..4095 (SW2 there = min/max). These pins are LM339 outputs, so expect ~0 or ~4095; the real sensor voltage is only on the LM339 inputs (multimeter) |
-| `APP_MODE_LINEFOLLOW` | PD line follower. SW2 starts and stops it |
+| `APP_MODE_LINEFOLLOW` | PID line follower for a 90-degree-turn course with left priority, smooth arc turns, slow U-turn at dead ends, stop on the finish rectangle. **SW2 = try 1**: learns the course and saves the shortest route (dead ends removed) to flash; LED blinks slowly when saved, fast if saving failed. **SW3 = try 2**: replays the route (no dead ends, straight through known junctions, faster on straights). Either button stops. At power-up the LED blinks 3 times if a course is stored |
+| `APP_MODE_SPINTEST` | Spin / U-turn and wheel-balance tests (SW2 next test, SW3 repeat), see `source/spin_test.c` |
 | `APP_MODE_MAZE` | SW2 = try 1 (learn the maze, store the shortest path), SW3 = try 2 (fast replay) |
 
 ### 6. Watch the output
@@ -130,6 +131,9 @@ source/main.c        Init, then runs the mode chosen by APP_MODE
 source/board_io.c    Millis(), red LED, SW2/SW3, sensor reading, Motors_Set(left, right)
 source/hw_test.c     Hardware test mode
 source/calib.c       Sensor calibration mode
+source/course.c      Course memory: recording, dead-end removal (host-testable)
+source/course_flash.c  Stores the course plan in flash (ROM flash API, drivers/fsl_flash.*)
+source/spin_test.c   Spin / wheel-balance test mode
 source/sensor_adc.c  Register-level LPADC readout of the sensor pins (ADC view)
 source/line_follow.c PD line follower
 source/maze_run.c    Maze runner: junction detection, turns, try 1 / try 2
