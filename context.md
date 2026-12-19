@@ -143,7 +143,8 @@ If there's no point B -> bar too high / IR LEDs unpowered.
    sensor self-check at startup.
 
 ## 8b. Update 19 Dec 17:30
-- User reports: the sensor bar has **16 sensors in two rows** (so both S0x and S1x are probably real),
+- Sensor bar has 16 parts in two rows; the user now thinks it is **8 IR LEDs + 8 IR receivers**
+  (= 8 sensors, matches upstream "8x Line Sensors"). So only ONE group (S0x or S1x) is the bar,
   IR LEDs did NOT glow on a phone camera that sees a TV remote -> most likely battery/S1 was off during
   earlier tests (sensors are powered only from the battery). Sensor connector (J1 vs J7/J8) still unknown.
 - Added `source/sensor_adc.c` + ADC view in CALIB mode (SW3). ADC channels: S00 ADC0_B23, S01 ADC0_A18,
