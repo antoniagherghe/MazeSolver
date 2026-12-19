@@ -134,6 +134,8 @@ source/calib.c       Sensor calibration mode
 source/course.c      Course memory: recording, dead-end removal (host-testable)
 source/course_flash.c  Stores the course plan in flash (ROM flash API, drivers/fsl_flash.*)
 source/spin_test.c   Spin / wheel-balance test mode
+tools/course_show.py Plug the car in, run it: reads the course, saves new runs in tools/runs/, opens the map (--watch: every plug-in)
+tools/course_autoshow.sh  install: runs course_show.py --watch in the background from login (macOS LaunchAgent)
 tools/course_read.py Reads the stored course over USB (plan + last 7 runs, spin times): python3 tools/course_read.py -o course.txt
 tools/course_map.py  Draws the course try 1 recorded (from course_read.py, or printed at start-up with a debugger)
 source/sensor_adc.c  Register-level LPADC readout of the sensor pins (ADC view)

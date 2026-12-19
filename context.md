@@ -103,6 +103,10 @@ owner wants slow, steady and controlled first.
   spin 1018-1060 ms each), plan 17 events. Spin times: left 90 deg 464-560 ms, right 90 deg
   296-374 ms (left still ~1.45x slower). One junction left turn took only 80 ms (E 8, right
   after a dead end): the spin caught the straight line, so the car really went straight.
+  That made the try-2 plan say S at a junction with exits L-R (no straight). Fixed: a junction
+  turn whose spin is < 0.35 x t90 is recorded as S (`note_real_turn`); the plan on the board
+  was rewritten the same way (junction 6 -> R) with LinkServer at 0x1FC000.
+  `LF_SPIN_90_MS` 1000 -> 500 (measured). `tools/course_show.py` shows the map on plug-in.
 
 ## 5. Next steps
 1. Flash feat/spin-turns, run try 1, read the recording, draw the map, compare with the mat.

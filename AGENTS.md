@@ -45,6 +45,9 @@ re-import the root folder as the IDE project; not done yet.)
   CMSIS-DAP; answer "Yes" to the MCXN947 vs MCXN947VDFT mismatch), Resume, then Terminate.
   The owner then unplugs USB-C and presses SW1. Flashing keeps the stored course (flash
   hashing, only program sectors are rewritten).
+- Show the course: `python3 tools/course_show.py` (reads the car, saves new runs in
+  `tools/runs/`, opens the map; `--watch` = on every plug-in, `tools/course_autoshow.sh
+  install` runs that from login). Commit `tools/runs/` after mat sessions.
 - Read the course: `python3 tools/course_read.py -o course.txt` (LinkServer flash dump over
   USB, no debug session; plan + the last 7 runs with spin times). Or: start a debug session
   and Resume; the car prints `#COURSE BEGIN` ...
