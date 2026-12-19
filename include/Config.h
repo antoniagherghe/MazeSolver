@@ -86,8 +86,13 @@
    Inner 0 = pivot around the inner wheel. A small negative inner gives a tighter turn. */
 #define LF_ARC_OUTER          45    /* % */
 #define LF_ARC_INNER          0     /* % */
-/* U-turn and lost-line recovery: spin in place. */
-#define LF_TURN_SPEED         32    /* % (one wheel forward, one back) */
+/* U-turn and lost-line recovery: slow, stable spin in place.
+   Stop first (no momentum), spin with both wheels, stop on the line, settle, go on. */
+#define LF_SPIN_BRAKE_MS      80    /* brake this long, then coast ... */
+#define LF_SPIN_STOP_MS       300   /* ... until the car has fully stopped */
+#define LF_SPIN_SPEED         30    /* % per wheel (one forward, one back) */
+#define LF_SPIN_RAMP_MS       200   /* start at half speed, reach LF_SPIN_SPEED after this */
+#define LF_SPIN_SETTLE_MS     200   /* stand still on the line before following again */
 #define LF_TURN_MIN_MS        80    /* turn at least this long before looking for the new line */
 #define LF_TURN_TIMEOUT_MS    3000  /* stop if no line found (a U-turn fits) */
 /* Line lost while running: lost at the edge (|pos| >= LF_CORNER_POS) = abrupt curve,

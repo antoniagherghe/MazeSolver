@@ -10,10 +10,11 @@
  *      LEFT if there was one, else STRAIGHT if the line goes on, else RIGHT, else U-turn.
  *    A 90-degree corner is a junction with one branch. Left/right turns are a smooth arc
  *    (inner wheel stopped) that hands over to the PID as soon as the new line reaches the
- *    2nd sensor on that side; U-turns spin in place.
+ *    2nd sensor on that side. U-turns stop, spin slowly in place with both wheels until the
+ *    line is under the middle of the bar, pause, then go on.
  *  - Finish: all sensors black for LF_FINISH_MS (also while creeping) -> stop, LED on.
  *  - Line lost while running: lost at the edge = abrupt curve, spin toward it;
- *    lost near the centre = dead end, U-turn (spin left until the line is found).
+ *    lost near the centre = dead end, U-turn (slow spin left until the line is found).
  *  - Ignored sensors (SENSOR_IGNORE_RAW) leave a gap: if the line vanishes right after it was
  *    seen next to the gap it is assumed to be inside it, but only for LF_GAP_MS.
  *  - While idle (DEBUG_PRINT) the sensors and position are printed when they change.
@@ -110,6 +111,7 @@ void LineFollow_Run(void)
     uint32_t tAllBlack = 0;
     int32_t turnDir = 0;            /* -1 left, +1 right */
     bool turnArc = false;           /* true: arc (inner wheel stopped), false: spin in place */
+    uint8_t spinPhase = 0U;         /* spin: 0 stop, 1 spin, 2 settle */
     const char *why = "";
 
     uint8_t idleLast = 0xA5U;
@@ -228,21 +230,17 @@ void LineFollow_Run(void)
                 if (turnDir == 0) {
                     st = ST_RUN; tSeen = now; fresh = true; integ = 0.0f; posAvg = 0.0f;
                 } else {
-                    st = ST_TURN; tState = now;
+                    st = ST_TURN; tState = now; spinPhase = 0U;
                 }
             }
             continue;
         }
 
-        if (st == ST_TURN) {
-            /* junction turn: smooth arc around the inner wheel; U-turn / lost line: spin */
-            if (turnArc) {
-                if (turnDir < 0) { l = LF_ARC_INNER; r = LF_ARC_OUTER; }
-                else             { l = LF_ARC_OUTER; r = LF_ARC_INNER; }
-            } else {
-                if (turnDir < 0) { l = -LF_TURN_SPEED; r = LF_TURN_SPEED; }
-                else             { l = LF_TURN_SPEED;  r = -LF_TURN_SPEED; }
-            }
+        if (st == ST_TURN && turnArc) {
+            /* junction turn: smooth arc around the inner wheel, handed to the PID as soon as
+               the new line reaches the 2nd sensor on the turn side */
+            if (turnDir < 0) { l = LF_ARC_INNER; r = LF_ARC_OUTER; }
+            else             { l = LF_ARC_OUTER; r = LF_ARC_INNER; }
             Motors_Set(l, r);
 
             if ((uint32_t)(now - tState) > LF_TURN_TIMEOUT_MS) {
@@ -259,6 +257,52 @@ void LineFollow_Run(void)
 #if DEBUG_PRINT
                 PRINTF("  turn done S="); PrintBits(bits); PRINTF("\r\n");
 #endif
+            }
+            continue;
+        }
+
+        if (st == ST_TURN) {
+            /* U-turn / lost line: slow and stable spin in place.
+               phase 0: stop completely (no momentum, so it does not pivot on one wheel)
+               phase 1: spin, both wheels opposite, ramping up to LF_SPIN_SPEED,
+                        until the line is under the middle of the bar
+               phase 2: stand still briefly, then follow the line again */
+            uint32_t tp = now - tState;
+            if (spinPhase == 0U) {
+                if (tp < LF_SPIN_BRAKE_MS) Motors_Brake(); else Motors_Stop();
+                l = r = 0;
+                if (tp >= LF_SPIN_STOP_MS) { spinPhase = 1U; tState = now; }
+                continue;
+            }
+            if (spinPhase == 1U) {
+                int32_t sp = LF_SPIN_SPEED;
+                if (tp < LF_SPIN_RAMP_MS)
+                    sp = LF_SPIN_SPEED / 2 + (int32_t)((LF_SPIN_SPEED - LF_SPIN_SPEED / 2) * (int32_t)tp / LF_SPIN_RAMP_MS);
+                if (turnDir < 0) { l = (int16_t)-sp; r = (int16_t)sp; }
+                else             { l = (int16_t)sp;  r = (int16_t)-sp; }
+                Motors_Set(l, r);
+                if (tp > LF_TURN_TIMEOUT_MS) {
+                    st = ST_IDLE; stop_motors();
+#if DEBUG_PRINT
+                    PRINTF("STOP (spin found no line)\r\n");
+#endif
+                    continue;
+                }
+                if (tp >= LF_TURN_MIN_MS && (bits & centerAll) != 0U) {
+                    spinPhase = 2U; tState = now;
+                    Motors_Brake();
+#if DEBUG_PRINT
+                    PRINTF("  spin done S="); PrintBits(bits); PRINTF("\r\n");
+#endif
+                }
+                continue;
+            }
+            /* phase 2: settle */
+            if (tp < LF_SPIN_BRAKE_MS) Motors_Brake(); else Motors_Stop();
+            l = r = 0;
+            if (tp >= LF_SPIN_SETTLE_MS) {
+                st = ST_RUN; tSeen = now; fresh = true; integ = 0.0f; juncCount = 0;
+                if (n > 0U) { lastPos = pos; posAvg = (float)pos; } else { lastPos = 0; posAvg = 0.0f; }
             }
             continue;
         }
@@ -312,7 +356,7 @@ void LineFollow_Run(void)
             /* line lost: at the edge = abrupt curve, spin toward it;
                near the centre = dead end, U-turn to the left */
             integ = 0.0f; fresh = true;
-            st = ST_TURN; tState = now; turnArc = false;
+            st = ST_TURN; tState = now; turnArc = false; spinPhase = 0U;
             if (lastPos >= LF_CORNER_POS || lastPos <= -LF_CORNER_POS) {
                 turnDir = (lastPos < 0) ? -1 : 1; why = "CURVE";
             } else {
