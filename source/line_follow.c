@@ -2,8 +2,10 @@
  *
  *  - SW2 starts (LED blinks fast during the start delay) and stops.
  *  - Line position: average of active sensors, -3500 (left) .. +3500 (right).
+ *    The PID holds the line at LF_TARGET_POS: under the working sensors 4-5, not next to
+ *    the ignored sensors 2-3, so a centred (wide) line always gives a clean reading.
  *  - PID steering: P + I (clamped, reset when the line is lost) + D. Slower in curves.
- *  - Junction: a branch on the left (sensors 0-1) or right (6-7) while the centre still
+ *  - Junction: a branch covering both sensors 0-1 (left) or 6-7 (right) while the centre still
  *    sees the line and the line was centred just before (not in a sharp curve), or all
  *    sensors black. The car creeps forward LF_INCH_MS so the wheels
  *    are over the junction, remembering which branches it saw, then takes:
@@ -29,7 +31,6 @@ typedef enum { ST_IDLE, ST_ARMING, ST_RUN, ST_JUNCTION, ST_TURN, ST_DONE } lf_st
 #define LEFT_EDGE   0x03U   /* positions 0-1 (line order, 0 = left) */
 #define RIGHT_EDGE  0xC0U   /* positions 6-7 */
 #define CENTER_ALL  0x3CU   /* positions 2-5 */
-#define CENTER_CORE 0x18U   /* positions 3-4 */
 
 static int16_t clamp16(int32_t v, int16_t lo, int16_t hi)
 {
@@ -85,7 +86,7 @@ void LineFollow_Run(void)
     int16_t l = 0, r = 0;
     float integ = 0.0f;
     bool fresh = true;              /* first sample after (re)acquiring: no D kick */
-    float posAvg = 0.0f;            /* smoothed line position (~20 ms), for junction checks */
+    float posAvg = (float)LF_TARGET_POS;  /* smoothed line position (~20 ms), for junction checks */
     int32_t errHist[LF_D_WINDOW];   /* past errors: D over LF_D_WINDOW loops, smoother with digital sensors */
     uint8_t errIdx = 0;
     for (uint8_t i = 0; i < LF_D_WINDOW; i++) errHist[i] = 0;
@@ -96,7 +97,6 @@ void LineFollow_Run(void)
     const uint8_t leftEdge   = (uint8_t)(LEFT_EDGE & validMask);
     const uint8_t rightEdge  = (uint8_t)(RIGHT_EDGE & validMask);
     const uint8_t centerAll  = (uint8_t)(CENTER_ALL & validMask);
-    const uint8_t centerCore = (uint8_t)((CENTER_CORE & validMask) ? (CENTER_CORE & validMask) : centerAll);
     /* a turn ends when the new line reaches the 2nd sensor on the turn side; the PID then
        finishes the turn smoothly. The old line moves to the other side, so it never counts. */
     const uint8_t catchLeft  = (uint8_t)((0x02U & validMask) ? 0x02U : (0x01U & validMask));
@@ -150,7 +150,7 @@ void LineFollow_Run(void)
 
         if (st == ST_ARMING && (uint32_t)(now - tState) >= LF_START_DELAY_MS) {
             st = ST_RUN; tSeen = now; integ = 0.0f; lastPos = 0; fresh = true;
-            juncCount = 0; allBlack = false; posAvg = 0.0f;
+            juncCount = 0; allBlack = false; posAvg = (float)LF_TARGET_POS;
 #if DEBUG_PRINT
             PRINTF("GO\r\n");
 #endif
@@ -196,9 +196,12 @@ void LineFollow_Run(void)
 
         if (st == ST_RUN) {
             /* ---- junction detection ---- */
-            bool jl = ((bits & leftEdge) != 0U) && ((bits & centerAll) != 0U);
-            bool jr = ((bits & rightEdge) != 0U) && ((bits & centerCore) != 0U);
-            float offC = (posAvg < 0.0f) ? -posAvg : posAvg;
+            /* a branch covers BOTH outer sensors on its side; a wide line drifting sideways
+               touches only one of them */
+            bool jl = (leftEdge  != 0U) && ((bits & leftEdge)  == leftEdge)  && ((bits & centerAll) != 0U);
+            bool jr = (rightEdge != 0U) && ((bits & rightEdge) == rightEdge) && ((bits & centerAll) != 0U);
+            float offC = posAvg - (float)LF_TARGET_POS;
+            if (offC < 0.0f) offC = -offC;
             bool centred = offC <= (float)LF_JUNC_MAX_OFF;
             if (((jl || jr) && centred) || n == validCount) juncCount++; else juncCount = 0;
             if (juncCount >= LF_JUNC_CONFIRM) {
@@ -228,7 +231,7 @@ void LineFollow_Run(void)
                 PRINTF("  -> %s (L=%d R=%d straight=%d)\r\n", why, seenLeft, seenRight, straight);
 #endif
                 if (turnDir == 0) {
-                    st = ST_RUN; tSeen = now; fresh = true; integ = 0.0f; posAvg = 0.0f;
+                    st = ST_RUN; tSeen = now; fresh = true; integ = 0.0f; posAvg = (float)LF_TARGET_POS;
                 } else {
                     st = ST_TURN; tState = now; spinPhase = 0U;
                 }
@@ -302,7 +305,7 @@ void LineFollow_Run(void)
             l = r = 0;
             if (tp >= LF_SPIN_SETTLE_MS) {
                 st = ST_RUN; tSeen = now; fresh = true; integ = 0.0f; juncCount = 0;
-                if (n > 0U) { lastPos = pos; posAvg = (float)pos; } else { lastPos = 0; posAvg = 0.0f; }
+                if (n > 0U) { lastPos = pos; posAvg = (float)pos; } else { lastPos = LF_TARGET_POS; posAvg = (float)LF_TARGET_POS; }
             }
             continue;
         }
@@ -323,7 +326,7 @@ void LineFollow_Run(void)
                 bool edgeAndCentre = ((bits & (leftEdge | rightEdge)) != 0U) && ((bits & centerAll) != 0U);
                 if (!edgeAndCentre) posAvg += ((float)pos - posAvg) * 0.1f;
             }
-            err = pos;
+            err = pos - LF_TARGET_POS;      /* aim at the working sensor pair, not the gap */
             if (fresh) {
                 fresh = false;
                 for (uint8_t i = 0; i < LF_D_WINDOW; i++) errHist[i] = err;

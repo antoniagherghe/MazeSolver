@@ -67,6 +67,10 @@
    LINE FOLLOWER (start conservative, tune later)
    ========================================================== */
 #define LF_LOOP_MS            2     /* control period, 500 Hz */
+/* Where the PID holds the line (pos units, -3500 left .. +3500 right, 1000 per sensor).
+   Sensors 2-3 are ignored, so the bar centre (0) is next to a blind spot. 1000 = between
+   the working sensors 4 and 5: a centred wide line covers both and reads exactly 1000. */
+#define LF_TARGET_POS         1000
 #define LF_BASE_SPEED         30    /* % on straights (25 did not move the car on the floor) */
 #define LF_MAX_SPEED          70    /* % clamp per wheel */
 #define LF_KP                 11.0f  /* % per 1000 units of position error */
@@ -81,8 +85,8 @@
 /* Junctions (left priority): branch seen for LF_JUNC_CONFIRM loops -> keep driving
    straight LF_INCH_MS (noting the branches), then turn.                            [CALIBRATE] */
 #define LF_JUNC_CONFIRM       5     /* loops (2 ms each) */
-/* A junction only counts if the line was centred just before (smoothed |pos| below
-   this), so a wobble is not taken for a junction. */
+/* A junction only counts if the line was centred just before (smoothed distance from
+   LF_TARGET_POS below this), so a wobble is not taken for a junction. */
 #define LF_JUNC_MAX_OFF       1300
 #define LF_INCH_SPEED         30    /* % straight across the junction (same as LF_BASE_SPEED: no slow-down) */
 /* How long to drive on after the junction is seen before starting the arc.
