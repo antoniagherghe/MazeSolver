@@ -3,9 +3,10 @@
  *  - Line position: average of active sensors, -3500 (left) .. +3500 (right).
  *  - PID steering: P + I (clamped, reset when the line is lost) + D.
  *  - Slows down in curves (LF_CURVE_SLOW, LF_MIN_SPEED).
- *  - Line lost after it was at the edge (|pos| >= LF_CORNER_POS) = 90-degree corner:
- *    spin in place toward that side until a sensor sees it. Lost near the centre: arc
- *    toward the side it was last seen. Stop after LF_LOST_TIMEOUT_MS.
+ *  - Line lost: spin in place toward the side it was last seen until a sensor sees it.
+ *    Lost at the edge (|pos| >= LF_CORNER_POS) = 90-degree corner / abrupt curve,
+ *    lost near the centre = dead end (the spin turns ~180 degrees). Stop after
+ *    LF_LOST_TIMEOUT_MS.
  *  - Ignored sensors (SENSOR_IGNORE_RAW) leave a gap: if the line vanishes right after it was
  *    seen next to the gap, it is assumed to be inside the gap.
  *  - While idle, prints the sensors and the line position (negative = left) when they change,
@@ -75,7 +76,7 @@ void LineFollow_Run(void)
     bool hasGap = gap_info(&gapCenter, &gapReach);
     uint8_t idleLast = 0xA5U;
     uint32_t tIdle = 0;
-    (void)idleLast; (void)tIdle;   /* only used with DEBUG_PRINT */
+    (void)idleLast; (void)tIdle; (void)corner;   /* only used with DEBUG_PRINT */
 
     Motors_Stop();
 #if DEBUG_PRINT
@@ -196,15 +197,11 @@ void LineFollow_Run(void)
             fresh = true;
             /* corner if the line left over the edge */
             corner = (lastPos >= LF_CORNER_POS) || (lastPos <= -LF_CORNER_POS);
-            if (corner) {
-                /* 90-degree corner: spin in place toward the line */
-                if (lastSide >= 0) { l = LF_CORNER_SPEED;  r = -LF_CORNER_SPEED; }
-                else               { l = -LF_CORNER_SPEED; r = LF_CORNER_SPEED;  }
-            } else {
-                /* lost near the centre: arc toward the side it was last seen */
-                if (lastSide >= 0) { l = LF_SEARCH_SPEED; r = 0; }
-                else               { l = 0;               r = LF_SEARCH_SPEED; }
-            }
+            /* corner / abrupt curve (lost at the edge) or dead end (lost near the centre):
+               spin in place toward the side the line was last seen; a dead end ends up
+               turning ~180 degrees back onto the line */
+            if (lastSide >= 0) { l = LF_CORNER_SPEED;  r = -LF_CORNER_SPEED; }
+            else               { l = -LF_CORNER_SPEED; r = LF_CORNER_SPEED;  }
             Motors_Set(l, r);
         }
 
@@ -212,7 +209,7 @@ void LineFollow_Run(void)
         if ((uint32_t)(now - tPrint) >= LF_TELEMETRY_MS) {
             tPrint = now;
             PRINTF("S="); PrintBits(bits);
-            PRINTF(" pos=%5d L=%4d R=%4d %s\r\n", (int)pos, l, r, st == ST_LOST ? (corner ? "CORNER" : "LOST") : inGap ? "GAP" : "");
+            PRINTF(" pos=%5d L=%4d R=%4d %s\r\n", (int)pos, l, r, st == ST_LOST ? (corner ? "CORNER" : "DEADEND") : inGap ? "GAP" : "");
         }
 #else
         (void)tPrint;

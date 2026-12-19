@@ -60,7 +60,7 @@
    LINE FOLLOWER (start conservative, tune later)
    ========================================================== */
 #define LF_LOOP_MS            2     /* control period, 500 Hz */
-#define LF_BASE_SPEED         35    /* % on straights (25 did not move the car on the floor) */
+#define LF_BASE_SPEED         30    /* % on straights (25 did not move the car on the floor) */
 #define LF_MAX_SPEED          70    /* % clamp per wheel */
 #define LF_KP                 8.0f  /* % per 1000 units of position error */
 #define LF_KI                 2.0f  /* % per 1000 units of (error x seconds) */
@@ -68,14 +68,14 @@
 #define LF_KD                 40.0f /* % per 1000 units of error change per loop */
 /* Curves: slow down when the line is off-centre. At the edge (|pos| = 3500) the
    base speed drops by LF_CURVE_SLOW, never below LF_MIN_SPEED. */
-#define LF_CURVE_SLOW         12    /* % */
-#define LF_MIN_SPEED          22    /* % */
-/* 90-degree corners: if the line vanishes after being seen at the edge
-   (|pos| >= LF_CORNER_POS), spin in place toward it until a sensor finds it again. */
+#define LF_CURVE_SLOW         14    /* % */
+#define LF_MIN_SPEED          20    /* % */
+/* Line lost: spin in place toward the side it was last seen until a sensor finds it.
+   - lost at the edge (|pos| >= LF_CORNER_POS): 90-degree corner or abrupt curve
+   - lost near the centre: dead end, the spin turns ~180 degrees back onto the line */
 #define LF_CORNER_POS         2500
-#define LF_CORNER_SPEED       35    /* % spin speed (one wheel forward, one back) */
-#define LF_SEARCH_SPEED       30    /* % arc speed when the line is lost near the centre */
-#define LF_LOST_TIMEOUT_MS    1500  /* stop if no line for this long (a 90-degree spin fits) */
+#define LF_CORNER_SPEED       32    /* % spin speed (one wheel forward, one back) */
+#define LF_LOST_TIMEOUT_MS    3000  /* stop if no line for this long (a 180-degree spin fits) */
 #define LF_START_DELAY_MS     1000  /* after pressing SW2 */
 #define LF_TELEMETRY_MS       200   /* print period when DEBUG_PRINT */
 
