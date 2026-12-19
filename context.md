@@ -76,14 +76,19 @@ owner wants slow, steady and controlled first.
   flash dump), then `tools/course_map.py`. Press SW2 to stop a run before lifting the car.
   **Speedster** (`source/route.c`, pure): while what it finds matches the route it is "on
   route": sprints the first `LF_SPRINT_FRAC` of each known segment at `LF_FAST_SPEED` 30 %
-  (segment time scaled by 18/30), back to 18 % before the event; route turns are an arc
-  (`LF_ARC_INNER` 0 / `LF_ARC_OUTER` 26) until the new line reaches sensor 1 or 6, then the
-  PID (no stop; no line in 1.5 s -> stop and spin); known straight junctions are driven
+  (segment time scaled by 18/30), back to 18 % before the event; route turns are a quick
+  spin in place (`LF_QUICK_STOP_MS` 120 brake, `LF_QUICK_SPIN_SPEED` 14,
+  `LF_QUICK_SETTLE_MS` 80; the explorer stops 500 and settles 400); known straight junctions are driven
   straight through (`LF_SPEEDSTER_STRAIGHT_THROUGH`); a line ending under the bar when a
   route corner is due (after half its expected time) arcs into it. The first mismatch (route
   turn not among the exits, a dead end, a lost-line corner on the wrong side) = off route
   for the rest of the run: explorer rules (left priority, 18 %, spins). The explorer's
   behaviour is unchanged (simulator scenarios 1-18 identical to before).
+- 2026-12-19 23:00, mat (`tools/runs/2026-12-19_230247.*`): explorer run 2 finished (57.0 s,
+  new route, same 17 steps). Speedster runs 3 and 4 with **arc turns** missed the first
+  corner (C R): the arc took ~0.9 s (spin: 0.37 s) and the line was lost at the edge right
+  after. Arc around the inner wheel leaves the bar half a car width off the new line ->
+  replaced by the quick spin in place. Both runs end with a 'finish' = car lifted.
 - At start-up, with a debugger connected, the car prints the stored course
   (`#COURSE BEGIN ... #COURSE END`). `tools/course_map.py` turns that text into an HTML map.
 - `DEBUG_PRINT 0`: semihosting prints stop the car when the debugger is unplugged. Turn on only
@@ -127,9 +132,10 @@ owner wants slow, steady and controlled first.
    of left and right junction turns -> tune `LF_SPIN_LEFT_GAIN`; set `LF_SPIN_90_MS` to the
    real left 90-degree time; check dead ends are 'D' and corners 'C'.
    Turn short of / past 90 degrees -> tune `LF_INCH_MS` (see Config.h).
-2. Speedster (SW3) on the mat, flashed 2026-12-19 with the corrected 17-step route.
-   NOT yet tested on the mat. Watch: arcs too wide/tight (`LF_ARC_OUTER`), overshoot at
-   30 % (`LF_KD`, `LF_SPRINT_FRAC`), off route (the map's run table, then the raw run).
+2. Speedster (SW3) with quick spins, flashed 2026-12-19 23:10, NOT yet tested on the mat.
+   Watch: the spin overshooting the line (`LF_QUICK_SPIN_SPEED`, `LF_QUICK_SETTLE_MS`), the
+   car rolling past a corner before it spins (`LF_QUICK_STOP_MS`), overshoot at 30 %
+   (`LF_KD`, `LF_SPRINT_FRAC`), off route (the map's run table, then the raw run).
 3. Later: raise `LF_FAST_SPEED` once it finishes reliably.
 4. Maybe: a run recorder (sensor bits + decisions in RAM, saved to flash) for detailed
    post-run analysis (the old branch fix/junction-turns has one, `run_log.c` + `runlog.py`).

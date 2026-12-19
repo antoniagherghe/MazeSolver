@@ -5,7 +5,7 @@
  *    route (dead ends removed), in flash.
  *  - SPEEDSTER (SW3): drives that route: sprints the straights (LF_FAST_SPEED) and slows
  *    to LF_BASE_SPEED before each known event, takes the route's turn at each junction as a
- *    smooth arc without stopping, drives straight through known straight junctions. If what
+ *    quick spin in place (short brake, no long stop or settle), drives straight through known straight junctions. If what
  *    it finds does not match the route it continues with the explorer's rules (route.c).
  *  - Either button stops a run. LED blinks fast during the start delay.
  *  - Line position: average of active sensors, -3500 (left) .. +3500 (right).
@@ -154,7 +154,6 @@ static void spin_motors(int32_t dir, int32_t sp, uint32_t tSinceStart)
 /* sensor groups (line order), only the working sensors */
 typedef struct {
     uint8_t leftEdge, rightEdge, centre;  /* 0-1, 6-7, 2-5 */
-    uint8_t catchLeft, catchRight;        /* arc: the new line reached the 2nd sensor on that side */
 } lf_masks_t;
 
 /* ---- turn: spin in place toward a side until the line is under the middle ---- */
@@ -171,7 +170,7 @@ typedef struct {
     uint32_t tClear;                /* centre white since (0 = sees the line) */
     uint32_t spinMs;                /* time spinning until the line was found */
     spin_reason_t reason;
-    bool arc;                       /* speedster: smooth arc without stopping (else spin) */
+    bool quick;                     /* speedster: short stop and settle, faster spin */
 } lf_spin_t;
 
 static void spin_start(lf_spin_t *s, int32_t dir, uint32_t now, spin_reason_t reason)
@@ -184,14 +183,16 @@ static void spin_start(lf_spin_t *s, int32_t dir, uint32_t now, spin_reason_t re
     s->armed = false;
     s->approach = false;
     s->tClear = 0U;
-    s->arc = false;
+    s->quick = false;
 }
 
-/* speedster turn: no stop, arc around the inner wheel straight out of the creep */
-static void arc_start(lf_spin_t *s, int32_t dir, uint32_t now, spin_reason_t reason)
+/* speedster turn: the same spin in place (the pivot must be the middle of the axle, so the
+   bar ends up on the new line; an arc around one wheel leaves it half a car width off), but
+   only a short brake before and a short settle after, and a faster spin */
+static void quick_spin_start(lf_spin_t *s, int32_t dir, uint32_t now, spin_reason_t reason)
 {
     spin_start(s, dir, now, reason);
-    s->arc = true;
+    s->quick = true;
 }
 
 /* the centre has seen white for LF_TURN_LEAVE_MS: the car left the line it was on, so the
@@ -204,42 +205,22 @@ static void arm_step(lf_spin_t *s, bool centreSees, uint32_t now)
     if ((uint32_t)(now - s->tClear) >= LF_TURN_LEAVE_MS) s->armed = true;
 }
 
-/* arc until the new line reaches the 2nd sensor on the turn side (or the centre); the PID
-   finishes the turn from there. No line in LF_ARC_TIMEOUT_MS: stop and spin in place, like
-   the explorer. */
-static spin_result_t arc_step(lf_spin_t *s, uint8_t bits, uint32_t now, const lf_masks_t *m)
-{
-    uint32_t tp = now - s->tPhase;
-    if (s->dir < 0) Motors_Set(LF_ARC_INNER, LF_ARC_OUTER);
-    else            Motors_Set(LF_ARC_OUTER, LF_ARC_INNER);
-    if (tp > LF_ARC_TIMEOUT_MS) {
-        spin_start(s, s->dir, now, s->reason);
-        return SPIN_BUSY;
-    }
-    arm_step(s, (bits & m->centre) != 0U, now);
-    uint8_t catchMask = (uint8_t)(((s->dir < 0) ? m->catchLeft : m->catchRight) | m->centre);
-    if (s->armed && tp >= LF_TURN_MIN_MS && (bits & catchMask) != 0U) {
-        s->spinMs = tp;
-        return SPIN_DONE;
-    }
-    return SPIN_BUSY;
-}
-
 /* leading = sensors on the turn side (the new line comes in there first),
    centre = sensors that end the turn */
 static spin_result_t spin_step(lf_spin_t *s, uint8_t bits, uint32_t now, const lf_masks_t *m)
 {
-    if (s->arc) return arc_step(s, bits, now, m);
     const uint8_t centre = m->centre;
     uint32_t tp = now - s->tPhase;
-    if (s->phase == 0U) {                         /* stop completely: no momentum */
-        brake_then_coast(tp);
-        if (tp >= LF_SPIN_STOP_MS) { s->phase = 1U; s->tPhase = now; }
+    if (s->phase == 0U) {                         /* stop: no forward momentum */
+        if (s->quick) { if (tp < LF_QUICK_STOP_MS) Motors_Brake(); }
+        else brake_then_coast(tp);
+        if (tp >= (s->quick ? LF_QUICK_STOP_MS : LF_SPIN_STOP_MS)) { s->phase = 1U; s->tPhase = now; }
         return SPIN_BUSY;
     }
     if (s->phase == 2U) {                         /* stand still on the new line */
-        brake_then_coast(tp);
-        return (tp >= LF_SPIN_SETTLE_MS) ? SPIN_DONE : SPIN_BUSY;
+        if (s->quick) { if (tp < LF_QUICK_SETTLE_MS) Motors_Brake(); }
+        else brake_then_coast(tp);
+        return (tp >= (s->quick ? LF_QUICK_SETTLE_MS : LF_SPIN_SETTLE_MS)) ? SPIN_DONE : SPIN_BUSY;
     }
 
     bool centreSees = (bits & centre) != 0U;
@@ -247,7 +228,7 @@ static spin_result_t spin_step(lf_spin_t *s, uint8_t bits, uint32_t now, const l
     uint8_t leading = (s->dir < 0) ? m->leftEdge : m->rightEdge;
     if (s->armed && (bits & leading) != 0U) s->approach = true;
 
-    spin_motors(s->dir, s->approach ? LF_SPIN_SLOW_SPEED : LF_SPIN_SPEED, tp);
+    spin_motors(s->dir, s->approach ? LF_SPIN_SLOW_SPEED : s->quick ? LF_QUICK_SPIN_SPEED : LF_SPIN_SPEED, tp);
 
     if (tp > LF_TURN_TIMEOUT_MS) return SPIN_TIMEOUT;
     if (s->armed && tp >= LF_TURN_MIN_MS && centreSees) {
@@ -386,11 +367,7 @@ void LineFollow_Run(void)
     const uint8_t rightOuter = (uint8_t)((0x80U & validMask) ? 0x80U : (0x40U & validMask));
     uint32_t tLost = 0;             /* line missing since (0 = line seen) */
     const uint8_t centerAll  = (uint8_t)(CENTER_ALL & validMask);
-    const lf_masks_t masks = {
-        leftEdge, rightEdge, centerAll,
-        (uint8_t)((0x02U & validMask) ? 0x02U : (0x01U & validMask)),
-        (uint8_t)((0x40U & validMask) ? 0x40U : (0x80U & validMask)),
-    };
+    const lf_masks_t masks = { leftEdge, rightEdge, centerAll };
     int32_t gapCenter = 0, gapReach = 0;
     bool hasGap = gap_info(&gapCenter, &gapReach);
 
@@ -622,7 +599,7 @@ void LineFollow_Run(void)
                     st = ST_RUN; tSeen = now; pid_reset(&pid); posAvg = (float)LF_TARGET_POS;
                     tSeg = now;
                 } else if (onRoute) {
-                    st = ST_TURN; arc_start(&spin, turnDir, now, SPIN_FOR_JUNCTION);  /* no stop */
+                    st = ST_TURN; quick_spin_start(&spin, turnDir, now, SPIN_FOR_JUNCTION);
                 } else {
                     st = ST_TURN; spin_start(&spin, turnDir, now, SPIN_FOR_JUNCTION);
                 }
@@ -664,7 +641,7 @@ void LineFollow_Run(void)
                     }
                 } else {
                     note_spin(&s_rec, spin.spinMs);
-                    if (!spin.arc) {
+                    if (!spin.quick) {
                         if (spin.reason == SPIN_FOR_JUNCTION) note_real_turn(&s_rec, spin.spinMs);
                         if (spin.reason == SPIN_FOR_JUNCTION && choice == 'L') learn_t90(spin.spinMs);
                     }
@@ -756,7 +733,7 @@ void LineFollow_Run(void)
                 int32_t dir = (lastPos < 0) ? -1 : 1;
                 why = "CURVE";
                 st = ST_TURN;
-                if (mode == LFM_SPEEDSTER && route.onRoute) arc_start(&spin, dir, now, SPIN_FOR_CURVE);
+                if (mode == LFM_SPEEDSTER && route.onRoute) quick_spin_start(&spin, dir, now, SPIN_FOR_CURVE);
                 else spin_start(&spin, dir, now, SPIN_FOR_CURVE);
                 (void)Course_Add(&s_rec, EV_CORNER, 0U, (dir < 0) ? 'L' : 'R', (uint32_t)(now - tSeg));
                 if (mode == LFM_SPEEDSTER) Route_Corner(&route, (dir < 0) ? 'L' : 'R', false);
@@ -770,7 +747,7 @@ void LineFollow_Run(void)
                 lostBranch = (dir < 0) ? leftRecent : rightRecent;
                 tLostAt = lostSince;
                 /* speedster on route with a corner due (not a wobble early in the segment):
-                   arc toward the route's corner without stopping */
+                   quick spin toward the route's corner */
                 char rc = (mode == LFM_SPEEDSTER) ? Route_NextCorner(&route) : 0;
                 uint32_t dueMs = (uint32_t)((float)Route_NextSegMs(&route) * LF_ROUTE_CORNER_FRAC *
                                             (float)LF_BASE_SPEED / (float)LF_FAST_SPEED);
@@ -778,7 +755,7 @@ void LineFollow_Run(void)
                     (void)Course_Add(&s_rec, EV_CORNER, 0U, rc, (uint32_t)(lostSince - tSeg));
                     Route_Corner(&route, rc, true);
                     why = (rc == 'L') ? "ROUTE CORNER LEFT" : "ROUTE CORNER RIGHT";
-                    st = ST_TURN; arc_start(&spin, (rc == 'L') ? -1 : 1, now, SPIN_FOR_CURVE);
+                    st = ST_TURN; quick_spin_start(&spin, (rc == 'L') ? -1 : 1, now, SPIN_FOR_CURVE);
                 } else {
                     why = (dir < 0) ? "SPIN LEFT" : "SPIN RIGHT";
                     st = ST_TURN; spin_start(&spin, dir, now, SPIN_FOR_LOST);

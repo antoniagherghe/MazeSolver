@@ -174,13 +174,15 @@
 /* 1: the speedster drives straight through junctions the route says to pass, without the
    creep (only when every branch it sees is one the explorer saw there). */
 #define LF_SPEEDSTER_STRAIGHT_THROUGH 1
-/* Speedster turns on the route: a smooth arc, no stop (the explorer spins in place).
-   Inner wheel slow, outer fast, until the new line reaches the 2nd sensor on that side;
-   then the PID pulls it to the centre.                                           [CALIBRATE] */
-#define LF_ARC_INNER          0     /* % inner wheel */
-#define LF_ARC_OUTER          26    /* % outer wheel (motors stall below ~20) */
-#define LF_ARC_TIMEOUT_MS     1500  /* no line by then: stop and spin in place instead */
-/* the line ends under the bar with a route corner due: arc toward it, but only after this
+/* Speedster turns on the route: the explorer's spin in place, without its long stop
+   (LF_SPIN_STOP_MS 500) and settle (LF_SPIN_SETTLE_MS 400). An arc around one wheel was
+   tried on the mat (2026-12-19): it left the bar half a car width off the new line and the
+   car lost it. Overshoots the line -> lower the spin speed or raise the settle; rolls past
+   the corner before turning -> raise the stop.                                    [CALIBRATE] */
+#define LF_QUICK_STOP_MS      120   /* brake before the spin (kills the forward roll) */
+#define LF_QUICK_SPIN_SPEED   14    /* % (explorer 12; left x LF_SPIN_LEFT_GAIN) */
+#define LF_QUICK_SETTLE_MS    80    /* brake on the new line, then follow */
+/* the line ends under the bar with a route corner due: spin toward it, but only after this
    part of the expected segment time (an earlier loss is a wobble: explorer rules) */
 #define LF_ROUTE_CORNER_FRAC  0.5f
 #define LF_START_DELAY_MS     1000  /* after pressing SW2 */

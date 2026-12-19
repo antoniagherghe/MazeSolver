@@ -15,9 +15,9 @@
  * 14 crossroads, spin left: a 4 ms white blip while still on the straight line must not
  *    end the turn there (it must leave the old line, then find the left branch)
  * Speedster (SW3, run.sh sets SPD = the stored route):
- * 19 route JL at a T: arc left without stopping (no spin), then the finish
+ * 19 route JL at a T: quick spin left (short brake, no 500 ms stop), then the finish
  * 20 route JR but only a left exit (scenario 1's track): off route -> explorer left spin
- * 21 route CL after a long straight: sprint, slow down, the line ends -> arc left (route corner)
+ * 21 route CL after a long straight: sprint, slow down, the line ends -> quick spin left
  * 22 like 21, but the line is lost early in the segment (a wobble): explorer spin, drift;
  *    the real corner later is still the route corner
  * 23 route JS: drive straight through the junction without the creep
@@ -32,6 +32,11 @@ uint32_t Millis(void){ t++; if(t>tEnd){printf("[end t=%u] SPEED max=%d\n",t,maxA
 void DelayMs(uint32_t ms){ t+=ms*4; }
 uint8_t Sensors_ValidMask(void){ return 0xF3; }
 static uint32_t tPhase; static int phase=0;
+/* speedster: standing still (L=R=0) before a route turn may last only the short brake */
+static uint32_t tStill;
+static void quick_stop_check(uint32_t ms){
+  if (L==0 && R==0) { if (!tStill) tStill=ms; else if (ms-tStill > 200) { printf("FAIL: long stop before the turn\n"); exit(1); } }
+  else tStill=0; }
 uint8_t Sensors_ReadLine(void){
   uint32_t ms=t/4; uint8_t b=0; const uint8_t C=0x30; /* wide line centred: sensors 4,5 */
   if (scen==1){ /* left 90 corner */
@@ -91,25 +96,22 @@ uint8_t Sensors_ReadLine(void){
     if (ms<2000) b=C; else if (ms<2030) b=0xF3; else if (phase==0 && !(L<0 && R>0)) b=0;
     else { if(!phase){phase=1;tPhase=ms;} uint32_t d=ms-tPhase; b = d<60?0: C; }
   }
-  else if (scen==19){ /* T junction, route says L: arc (L>=0), never spin */
-    if (ms<2000) b=C; else if (ms<2030) b=0xF3; else if (phase==0 && L==R) b=0;
+  else if (scen==19){ /* T junction, route says L: quick spin, the stop must be short */
+    if (ms<2000) b=C; else if (ms<2030) b=0xF3; else if (phase==0 && !(L<0 && R>0)) { b=0; quick_stop_check(ms); }
     else { if(!phase){phase=1;tPhase=ms;} uint32_t d=ms-tPhase;
-      if (d<200 && L<0) { printf("FAIL: spun instead of arcing (L=%d R=%d)\n",L,R); exit(1); }
-      b = d<200?0: d<220?0x02: d<900?C: 0xF3; }
+      b = d<200?0: d<220?0x02: d<240?0x03: d<900?C: 0xF3; }
   }
-  else if (scen==21){ /* long straight, the line ends, route corner L: arc */
-    if (ms<2600) b=C; else if (phase==0 && !(L>=0 && R>L+5)) b=0;
+  else if (scen==21){ /* long straight, the line ends, route corner L: quick spin */
+    if (ms<2600) b=C; else if (phase==0 && !(L<0 && R>0)) { b=0; quick_stop_check(ms); }
     else { if(!phase){phase=1;tPhase=ms;} uint32_t d=ms-tPhase;
-      if (d<250 && L<0) { printf("FAIL: spun instead of arcing\n"); exit(1); }
-      b = d<250?0: d<270?0x02: d<900?C: 0xF3; }
+      b = d<250?0: d<270?0x02: d<290?0x03: d<900?C: 0xF3; }
   }
   else if (scen==22){ /* early loss (wobble) -> explorer spin finds it at once; later the corner */
     if (ms<2100) b=C;   /* GO is at ~1910 ms (after the 3 LED blinks) */
     else if (phase==0) { b=0; if (L<0 && R>0){phase=1;tPhase=ms;} }
-    else if (phase==1) { uint32_t d=ms-tPhase; b = d<150?0: d<900?C: 0; if (d>=900 && L>=0 && R>L+5){phase=2;tPhase=ms;} }
+    else if (phase==1) { uint32_t d=ms-tPhase; b = d<150?0: d<900?C: 0; if (d>=900) quick_stop_check(ms); if (d>=900 && L<0 && R>0){phase=2;tPhase=ms;} }
     else { uint32_t d=ms-tPhase;
-      if (d<250 && L<0) { printf("FAIL: spun instead of arcing\n"); exit(1); }
-      b = d<250?0: d<270?0x02: d<900?C: 0xF3; }
+      b = d<250?0: d<270?0x02: d<290?0x03: d<900?C: 0xF3; }
   }
   else if (scen==23){ /* junction the route passes straight: no creep, no turn */
     if (ms<2000) b=C; else if (ms<2030) b=0x33; else if (ms<2600) b=C; else b=0xF3;
