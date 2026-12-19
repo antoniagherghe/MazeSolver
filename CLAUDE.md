@@ -38,3 +38,9 @@ NXPCUP shield. Upstream docs: https://gitfront.io/r/cristiannxp/xHvo63TFm7h4/NXP
 - The user flashes and runs from the IDE (Debug, then the MCU-LINK CMSIS-DAP probe).
   Claude does not flash.
 - `Debug/` is gitignored.
+
+## Git
+- Remote `origin` is https://github.com/antoniagherghe/MazeSolver (private, shared with a
+  teammate). The user wants all work committed and pushed there.
+- Commit messages use the form `type: description`. Keep `README.md` up to date when
+  behaviour, pins or the workflow change.
