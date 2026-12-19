@@ -23,6 +23,8 @@ NXPCUP shield. Upstream docs: https://gitfront.io/r/cristiannxp/xHvo63TFm7h4/NXP
 - `source/board_io.c`: Millis() (SysTick 1 kHz), red LED P0_10, SW2 P0_23 / SW3 P0_6,
   `Sensors_ReadRow/ReadLine`, `Motors_Set`.
 - `source/hw_test.c`, `calib.c`, `line_follow.c`, `maze_run.c`: the modes.
+- `source/run_log.c` + `log_store.c`: run recorder, saved to flash at 0x1E0000 when a
+  line-follow run ends. Read it with `python3 tools/runlog.py` (LinkServer flash dump).
 - `source/maze_solver.c`: pure maze logic (mapping with loop detection by time-based
   position, Dijkstra plan). Test it on the host with `tools/maze_sim.c`.
 - Output: `PRINTF` uses semihosting (SDK_DEBUGCONSOLE=0), so it shows in the IDE Console

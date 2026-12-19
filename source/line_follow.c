@@ -25,11 +25,14 @@
  *    missed corner, spin toward it (left first). Else lost at the edge = spin toward it.
  *    Else dead end = U-turn to the left.
  *  - Finish: all sensors black for LF_FINISH_MS (in any moving state) -> stop, LED on.
+ *  - Every run is recorded (run_log.c) and saved to flash when it ends: read it with
+ *    tools/runlog.py.
  *  - While idle (DEBUG_PRINT) the sensors and position are printed when they change.
  */
 #include "line_follow.h"
 #include "board_io.h"
 #include "Config.h"
+#include "run_log.h"
 #include "fsl_debug_console.h"
 
 typedef enum { ST_IDLE, ST_ARMING, ST_RUN, ST_JUNCTION, ST_SPIN, ST_DONE } lf_state_t;
@@ -74,6 +77,7 @@ typedef struct {
     int8_t turnDir;             /* -1 left, +1 right */
     spin_phase_t phase;
     bool entryClear;            /* spin: the turn-side sensors have been white since it began */
+    bool inGap;                 /* running: the line is hidden in the gap (for the log) */
     int16_t l, r;
 } lf_t;
 
@@ -149,8 +153,31 @@ static void stop_motors(void)
     Motors_Brake(); DelayMs(150); Motors_Stop();
 }
 
-static void halt(lf_t *lf, lf_state_t st, const char *why)
+static bool is_running(lf_state_t st) { return st == ST_RUN || st == ST_JUNCTION || st == ST_SPIN; }
+
+/* write the run log to flash. LED: on while writing, then 3 quick blinks = saved,
+   on for 2 s = failed */
+static void save_log(void)
 {
+    uint32_t bytes = 0;
+    const uint8_t *data = RunLog_Finish(Millis(), &bytes);
+    LedRed_Set(true);
+    bool ok = LogStore_Save(data, bytes);
+    LedRed_Set(false);
+    DelayMs(200);
+    for (uint8_t i = 0; i < (ok ? 3U : 1U); i++) {
+        LedRed_Set(true);  DelayMs(ok ? 120U : 2000U);
+        LedRed_Set(false); DelayMs(120U);
+    }
+#if DEBUG_PRINT
+    PRINTF("log %s (%u bytes)\r\n", ok ? "saved" : "NOT saved", (unsigned)bytes);
+#endif
+}
+
+/* stop the car; if a run was going on, log why and save the log */
+static void halt(lf_t *lf, lf_state_t st, log_type_t ev, const char *why)
+{
+    bool wasRunning = is_running(lf->st);
     lf->st = st;
     stop_motors();
 #if DEBUG_PRINT
@@ -158,6 +185,10 @@ static void halt(lf_t *lf, lf_state_t st, const char *why)
 #else
     (void)why;
 #endif
+    if (wasRunning) {
+        RunLog_Add(Millis(), ev, 0U, 0, 0, 0);
+        save_log();
+    }
 }
 
 /* ---------------------------------------------------------------- entering states */
@@ -178,8 +209,12 @@ static void start_run(lf_t *lf, const lf_masks_t *m, uint32_t now, uint8_t bits,
     lf->posAvg = (float)lf->lastPos;
 }
 
-static void start_spin(lf_t *lf, uint32_t now, int8_t dir, const char *why)
+static const char *const WHY_NAME[] = { "", "LEFT", "RIGHT", "UTURN", "MISSED LEFT", "MISSED RIGHT",
+                                         "EDGE LEFT", "EDGE RIGHT", "DEADEND" };
+
+static void start_spin(lf_t *lf, uint32_t now, int8_t dir, uint8_t why)
 {
+    RunLog_Add(now, LOG_SPIN, 0U, why, dir, 0);
     lf->st = ST_SPIN;
     lf->phase = SPIN_STOP;
     lf->entryClear = false;
@@ -187,9 +222,9 @@ static void start_spin(lf_t *lf, uint32_t now, int8_t dir, const char *why)
     lf->turnDir = dir;
     lf->integ = 0.0f;
 #if DEBUG_PRINT
-    PRINTF("  -> %s\r\n", why);
+    PRINTF("  -> %s\r\n", WHY_NAME[why]);
 #else
-    (void)why;
+    (void)WHY_NAME;
 #endif
 }
 
@@ -201,6 +236,7 @@ static void start_junction(lf_t *lf, uint32_t now, uint8_t bits)
     lf->clearCount = lf->straightCount = 0;
     lf->leftCount = lf->rightCount = 0;
     lf->juncCount = 0;
+    RunLog_Add(now, LOG_JUNCTION, bits, 0, 0, 0);
 #if DEBUG_PRINT
     PRINTF("JUNCTION S="); PrintBits(bits); PRINTF("\r\n");
 #else
@@ -265,14 +301,15 @@ static void line_lost(lf_t *lf, uint32_t now)
 {
     bool leftRecent  = (uint32_t)(now - lf->tLeftEdge)  <= LF_EDGE_MEMORY_MS;
     bool rightRecent = (uint32_t)(now - lf->tRightEdge) <= LF_EDGE_MEMORY_MS;
+    RunLog_Add(now, LOG_LOST, lf->lastBits, lf->lastPos, leftRecent, rightRecent);
 #if DEBUG_PRINT
     PRINTF("LOST lastPos=%d L=%d R=%d\r\n", (int)lf->lastPos, leftRecent, rightRecent);
 #endif
-    if (leftRecent)                         start_spin(lf, now, -1, "MISSED LEFT");
-    else if (rightRecent)                   start_spin(lf, now,  1, "MISSED RIGHT");
-    else if (lf->lastPos <= -LF_CORNER_POS) start_spin(lf, now, -1, "EDGE LEFT");
-    else if (lf->lastPos >=  LF_CORNER_POS) start_spin(lf, now,  1, "EDGE RIGHT");
-    else                                    start_spin(lf, now, -1, "DEADEND");
+    if (leftRecent)                         start_spin(lf, now, -1, LOG_WHY_MISSED_LEFT);
+    else if (rightRecent)                   start_spin(lf, now,  1, LOG_WHY_MISSED_RIGHT);
+    else if (lf->lastPos <= -LF_CORNER_POS) start_spin(lf, now, -1, LOG_WHY_EDGE_LEFT);
+    else if (lf->lastPos >=  LF_CORNER_POS) start_spin(lf, now,  1, LOG_WHY_EDGE_RIGHT);
+    else                                    start_spin(lf, now, -1, LOG_WHY_DEADEND);
 }
 
 static void step_run(lf_t *lf, const lf_masks_t *m, uint8_t bits, uint8_t n, int32_t pos, uint32_t now)
@@ -291,6 +328,8 @@ static void step_run(lf_t *lf, const lf_masks_t *m, uint8_t bits, uint8_t n, int
     if (n == 0U && m->hasGap && fromGapEdge && (uint32_t)(now - lf->tSeen) < LF_GAP_MS) {
         pos = m->gapCenter; inGap = true;
     }
+    if (inGap && !lf->inGap) RunLog_Add(now, LOG_GAP, lf->lastBits, lf->lastPos, 0, 0);
+    lf->inGap = inGap;
 
     if (n == 0U && !inGap) {
         /* a short blank (uneven ink, a flicker) is not a lost line: keep going as we were */
@@ -316,18 +355,22 @@ static void step_run(lf_t *lf, const lf_masks_t *m, uint8_t bits, uint8_t n, int
 
 static void decide_junction(lf_t *lf, const lf_masks_t *m, uint8_t bits, uint8_t n, int32_t pos, uint32_t now)
 {
+    int32_t seen = (lf->seenLeft ? 1 : 0) | (lf->seenStraight ? 2 : 0) | (lf->seenRight ? 4 : 0);
+    int32_t choice = lf->seenLeft ? LOG_CHOICE_LEFT : lf->seenStraight ? LOG_CHOICE_STRAIGHT
+                   : lf->seenRight ? LOG_CHOICE_RIGHT : LOG_CHOICE_UTURN;
+    RunLog_Add(now, LOG_DECIDE, bits, seen, choice, 0);
 #if DEBUG_PRINT
     PRINTF("  L=%d S=%d R=%d", lf->seenLeft, lf->seenStraight, lf->seenRight);
 #endif
-    if (lf->seenLeft)          start_spin(lf, now, -1, "LEFT");
-    else if (lf->seenStraight) {
+    if (choice == LOG_CHOICE_LEFT)          start_spin(lf, now, -1, LOG_WHY_LEFT);
+    else if (choice == LOG_CHOICE_STRAIGHT) {
         start_run(lf, m, now, bits, n, pos);
 #if DEBUG_PRINT
         PRINTF("  -> STRAIGHT\r\n");
 #endif
     }
-    else if (lf->seenRight)    start_spin(lf, now,  1, "RIGHT");
-    else                       start_spin(lf, now, -1, "UTURN");
+    else if (choice == LOG_CHOICE_RIGHT)    start_spin(lf, now,  1, LOG_WHY_RIGHT);
+    else                                    start_spin(lf, now, -1, LOG_WHY_UTURN);
 }
 
 /* creep across the junction without veering: keep the wheel balance the PID learned
@@ -392,7 +435,7 @@ static void stand_still(lf_t *lf, uint32_t tp)
 static void step_spin(lf_t *lf, const lf_masks_t *m, uint8_t bits, uint8_t n, int32_t pos, uint32_t now)
 {
     uint32_t tp = now - lf->tState;
-    if ((uint32_t)(now - lf->tSpin) > LF_TURN_TIMEOUT_MS) { halt(lf, ST_IDLE, "STOP (turn found no line)"); return; }
+    if ((uint32_t)(now - lf->tSpin) > LF_TURN_TIMEOUT_MS) { halt(lf, ST_IDLE, LOG_TIMEOUT, "STOP (turn found no line)"); return; }
 
     switch (lf->phase) {
     case SPIN_STOP:
@@ -408,7 +451,10 @@ static void step_spin(lf_t *lf, const lf_masks_t *m, uint8_t bits, uint8_t n, in
            the spin began (e.g. the straight line after the car veered) must leave first */
         uint8_t entry = (lf->turnDir < 0) ? m->left : m->right;
         if ((bits & entry) == 0U) lf->entryClear = true;
-        if (tp >= LF_TURN_MIN_MS && lf->entryClear && (bits & entry) != 0U) { lf->phase = SPIN_ALIGN; lf->tState = now; }
+        if (tp >= LF_TURN_MIN_MS && lf->entryClear && (bits & entry) != 0U) {
+            lf->phase = SPIN_ALIGN; lf->tState = now;
+            RunLog_Add(now, LOG_ARMED, bits, 0, 0, 0);
+        }
         break;
     }
     case SPIN_ALIGN:
@@ -418,6 +464,7 @@ static void step_spin(lf_t *lf, const lf_masks_t *m, uint8_t bits, uint8_t n, in
         if ((bits & m->target) != 0U) {
             lf->phase = SPIN_SETTLE; lf->tState = now;
             Motors_Brake(); lf->l = lf->r = 0;
+            RunLog_Add(now, LOG_SPIN_DONE, bits, 0, 0, 0);
 #if DEBUG_PRINT
             PRINTF("  spin done S="); PrintBits(bits); PRINTF("\r\n");
 #endif
@@ -474,7 +521,7 @@ static void handle_button(lf_t *lf, uint32_t now)
 {
     if (!Sw2_WasPressed()) return;
     if (lf->st == ST_IDLE || lf->st == ST_DONE) { lf->st = ST_ARMING; lf->tState = now; }
-    else halt(lf, ST_IDLE, "STOP (button)");
+    else halt(lf, ST_IDLE, LOG_STOP, "STOP (button)");
 }
 
 void LineFollow_Run(void)
@@ -502,6 +549,9 @@ void LineFollow_Run(void)
         if (lf.st == ST_ARMING && (uint32_t)(now - lf.tState) >= LF_START_DELAY_MS) {
             start_run(&lf, &m, now, 0U, 0U, 0);
             lf.allBlack = false;
+            lf.inGap = false;
+            RunLog_Start(now, m.valid);
+            RunLog_Add(now, LOG_GO, Sensors_ReadLine(), LF_TARGET_POS, 0, 0);
 #if DEBUG_PRINT
             PRINTF("GO\r\n");
 #endif
@@ -520,13 +570,14 @@ void LineFollow_Run(void)
         int32_t pos = 0;
         uint8_t n = line_position(bits, &pos);
 
-        if (finish_reached(&lf, n, m.count, now)) { halt(&lf, ST_DONE, "FINISH"); continue; }
+        if (finish_reached(&lf, n, m.count, now)) { halt(&lf, ST_DONE, LOG_FINISH, "FINISH"); continue; }
 
         if (lf.st == ST_RUN && junction_seen(&lf, &m, bits, n, now)) start_junction(&lf, now, bits);
 
         if (lf.st == ST_JUNCTION)  step_junction(&lf, &m, bits, n, pos, now);
         else if (lf.st == ST_SPIN) step_spin(&lf, &m, bits, n, pos, now);
         else                       step_run(&lf, &m, bits, n, pos, now);
+        if (is_running(lf.st)) RunLog_Sample(now, bits, n > 0U, pos, lf.l, lf.r);
 
 #if DEBUG_PRINT
         if (lf.st == ST_RUN && (uint32_t)(now - tPrint) >= LF_TELEMETRY_MS) {

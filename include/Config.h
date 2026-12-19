@@ -130,6 +130,9 @@
 #define LF_FINISH_MS          80
 #define LF_START_DELAY_MS     1000  /* after pressing SW2 */
 #define LF_TELEMETRY_MS       200   /* print period when DEBUG_PRINT */
+/* Run recorder (see include/run_log.h): one sample of sensors, position and motors
+   this often, plus every decision. 10 ms = the last ~2.5 minutes of a run are kept. */
+#define LOG_SAMPLE_MS         10
 
 /* ==========================================================
    MAZE (line maze, may contain loops, finish = big black rectangle)

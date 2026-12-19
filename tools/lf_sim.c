@@ -5,7 +5,9 @@
  * logic (decisions, turns, recovery), not the tuning.
  *
  * Build (from the repo root):
- *   cc -O2 -DDEBUG_PRINT=1 -Iinclude -Itools/sim tools/lf_sim.c source/line_follow.c -lm -o lf_sim
+ *   cc -O2 -DDEBUG_PRINT=1 -Iinclude -Itools/sim tools/lf_sim.c source/line_follow.c \
+ *      source/run_log.c tools/sim/log_store_sim.c -lm -o lf_sim
+ *   SIMLOG=run.bin ./lf_sim -t ...   also writes the run log, read it with tools/runlog.py --file run.bin
  * Run:  ./lf_sim              all tracks, 200 random cars each, creep within +-30 %
  *       ./lf_sim 0.5          same with the creep within +-50 % (badly calibrated)
  *       ./lf_sim 0.3 0.1      creep +-30 %, wheels up to 10 % mismatched (car pulls to one side)
