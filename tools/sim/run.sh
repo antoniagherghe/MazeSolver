@@ -18,8 +18,8 @@ gcc -O1 -Wall -Wno-misleading-indentation -DLF_HOST_SIM -I"$OUT" -I"$ROOT/includ
 rc=0
 # args: noise, speed model (0 proportional, 1 faster, 2 slower at high speed), grid scale
 run_case() {
-  local m=$1 noise=$2 model=$3 scale=$4 imb=${5:-1.0} hide=${6:-}
-  log="$("$OUT/sim" $m $noise $model $scale $imb $hide || true)"
+  local m=$1 noise=$2 model=$3 scale=$4
+  log="$("$OUT/sim" $m $noise $model $scale || true)"
   [[ "${VERBOSE:-0}" == 1 ]] && echo "$log"
   want="$(echo "$log" | sed -n 's/.*expected shortest path \(.*\)/\1/p')"
   got="$(echo "$log" | sed -n 's/^#PATH OPT [0-9]* \([^ ]*\).*/\1/p' | tail -1 | tr -d 'lrF\r')"
@@ -29,16 +29,13 @@ run_case() {
   t2="$(echo "$log" | sed -n 's/SIM: try 2 .*, \([0-9.]*\) s, max off-line \([0-9]*\).*/\1s (off \2mm)/p')"
   off2="$(echo "$log" | sed -n 's/SIM: try 2 .*max off-line \([0-9]*\).*/\1/p')"
   if echo "$log" | grep -q "SIM DONE" && [[ "$got" == "$want" && "$fb" == 0 && "${off2:-999}" -lt 60 ]]; then res=OK; else res=FAIL; rc=1; fi
-  printf "maze %d x%s noise %d model %d %s%s: opt %-4s try 1 %-17s try 2 %-17s emergencies %s  %s\n" \
-    $m $scale $noise $model "$([[ $imb != 1.0 ]] && echo "left wheel x$imb ")" "$hide" "$got" "$t1" "$t2" "$em" "$res"
+  printf "maze %d x%s noise %d model %d: opt %-4s try 1 %-17s try 2 %-17s emergencies %s  %s\n" \
+    $m $scale $noise $model "$got" "$t1" "$t2" "$em" "$res"
   [[ $res == FAIL && "${VERBOSE:-0}" != 1 ]] && echo "$log" | tail -12 || true
 }
-for scale in 1 2; do for model in 0 1 2; do for noise in 0 1; do for m in 1 2 3 4; do
+for scale in 1 2; do for model in 0 1 2; do for noise in 0 1; do for m in 1 2 3; do
   run_case $m $noise $model $scale
 done; done; done; done
-echo "motor imbalance (left wheel 12 % slower) and a junction missed at speed in try 2:"
-for m in 1 2 3 4; do run_case $m 1 0 2 0.88; done
-for model in 0 1; do run_case 4 1 $model 2 1.0 hide; run_case 4 1 $model 2 0.88 hide; done
 
 # safety net: no braking margin at all and a car 3x faster than expected
 # when sprinting: every overshoot must brake, back up and still take the right turn

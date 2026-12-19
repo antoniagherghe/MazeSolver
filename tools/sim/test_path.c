@@ -20,7 +20,7 @@ static void te(const char *ev, const char *expect)
 {
     path_rec_t p; Path_Reset(&p);
     const char *q = ev;
-    while (*q) { char c = *q++; unsigned d = (unsigned)strtoul(q, (char **)&q, 10); while (*q == ' ') q++; Path_Add(&p, c, d, 0); }
+    while (*q) { char c = *q++; unsigned d = (unsigned)strtoul(q, (char **)&q, 10); while (*q == ' ') q++; Path_Add(&p, c, d); }
     Path_Optimise(&p);
     char out[512] = { 0 }; int k = 0;
     for (int i = 0; i < p.optLen; i++) k += sprintf(out + k, "%s%c%u", i ? " " : "", p.opt[i], p.optDist[i]);

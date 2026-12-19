@@ -77,26 +77,6 @@ Maze mode (written from README (2).md, sections 8 and 11, reusing the mat-proven
     every junction / S pass. Safety net: an unexpected junction pattern / lost line for 6 ms
     while fast -> hard brake, back up at 14 % until the bar is behind it, then on slowly.
   A path saved before the distance change (version 1) is not valid: run try 1 again.
-- **Mat 2026-12-20, fast try 2: went straight at a left turn (junction with L + S), and a
-  cracking noise in the turns.** Fixes (record version 3, run try 1 again):
-  - a route letter is trusted at a junction even if that branch was not seen this time
-    (before: "route does not fit" -> left-hand rule -> straight on, the likely cause);
-  - an S junction only counts if it has a branch on a side try 1 saw one (exits are now
-    stored per junction) and is not far beyond where it should be; otherwise it is
-    skipped as missed, so the next junction is not taken for it;
-  - until the speed model k is calibrated (first junction of the first try 2) the sprint is
-    30 %; k is saved to flash after try 2 so later runs start calibrated;
-  - if the finish is next, a junction decision drives on into the box; the finish check
-    ignores single-sample glitches (a blip had sent the sim car off on the left-hand rule);
-  - **motor smoothing**: a wheel speeds up / restarts after reversing at most
-    `LF_SLEW_PCT_PER_MS` (1.5 %/ms), slowing is immediate (no more instant reversals of a
-    rolling wheel = the likely crack); try-2 stop before a spin 120 -> 180 ms;
-  - **wheel trim**: the steering a centred straight needs (motor imbalance) is learned into
-    a fixed offset per speed (18 % / 40 %), applied from the first moment after every turn,
-    saved with the path and refined in each run;
-  - a line that ends near the middle: back up (<= 250 ms at 14 %) until the line tip is
-    under the bar before the spin (the sim car sometimes arrived crooked and its spin could
-    not reach the line).
 - Short line dropouts (< 80 ms) now drive straight on (before: repeated the last command,
   which at the rounded tip of a dead-end line can be a hard turn: the sim car veered off
   before its spin and could not find the line).
@@ -107,8 +87,7 @@ Maze mode (written from README (2).md, sections 8 and 11, reusing the mat-proven
   3 mazes x 2 sizes x 3 motor speed models (with wheel inertia), with and without sensor
   dropouts, plus a safety-net stress test (no sprint margin, car 3x faster than expected:
   every overshoot brakes, backs up and still takes the right turn). All pass; try 2 is 3-6x
-  faster than try 1 in the sim (v1 was 2-4x). Also: maze 4 (S junction then a same-shape
-  turn junction, the first one invisible in try 2), a 12 % slower left wheel. 62 runs.
+  faster than try 1 in the sim (v1 was 2-4x).
 
 ## 4. Test history (mat)
 - Line following and 90-degree turns worked at speed 30; dead-end spins pivoted on one wheel

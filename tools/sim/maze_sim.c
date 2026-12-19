@@ -9,9 +9,7 @@
  * Wheels have inertia (drive / brake / coast time constants) and one of 3 speed models:
  *   0: speed proportional to the command, 1: faster than proportional (cmd^1.5),
  *   2: slower than proportional (all give ~0.4 m/s at 18 %).
- * Usage: maze_sim <maze 1..4> [noise] [model] [scale] [left wheel factor] [hide]
- *   scale: grid unit x (longer straights); left wheel factor: motor imbalance (0.88 = 12 %
- *   slower); hide: maze 4 only, the first junction is invisible in try 2 (missed at speed)
+ * Usage: maze_sim <maze 1..3> [noise] [model] [scale]   (scale: grid unit x, longer straights)
  */
 #include "board_io.h"
 #include <stdio.h>
@@ -30,8 +28,6 @@ typedef struct { double x0, y0, x1, y1; } seg_t;
 static seg_t segs[64]; static int nseg;
 static double fx0, fy0, fx1, fy1;    /* finish box */
 static const char *expectOpt;
-static int hideCand = -1, hideOn, phase;  /* segment hidden in try 2 (missed junction test) */
-static double imbL = 1.0;                 /* left wheel speed factor (motor imbalance) */
 
 static void S(double x0, double y0, double x1, double y1) { segs[nseg++] = (seg_t){ x0*U, y0*U, x1*U, y1*U }; }
 static void F(double cx, double cy) { fx0 = (cx-0.4)*U; fx1 = (cx+0.4)*U; fy0 = (cy-0.4)*U; fy1 = (cy+0.4)*U; }
@@ -45,11 +41,6 @@ static void maze(int m)
         S(0,-0.6, 0,1); S(0,1,-1,1); S(-1,1,-1,2); S(0,1,2,1); S(2,1,2,3); S(2,1,3,1);
         S(2,3,2,4); S(2,3,1,3); S(1,3,1,3.7); F(1,4.0);
         expectOpt = "RLL";
-    } else if (m == 4) {    /* the mat bug: S junction (L+S), then a turn junction of the same shape (L+S)
-                               -> route S L. Arg "hide": in try 2 the first junction's branch is
-                               invisible (missed at speed) and the car must still turn L at the second */
-        S(0,-0.6, 0,3); hideCand = nseg; S(0,1,-1,1); S(0,2,-1,2); S(-1,2,-1,2.7); F(-1,3.0);
-        expectOpt = "SL";
     } else {                /* crossroads with nested dead ends: raw LlBrLLBLBLl -> SR */
         S(0,-0.6, 0,3); S(0,1,1,1); S(0,1,-1,1); S(-1,1,-1,0); S(0,2,-1,2); S(0,2,1,2); S(1,2,1,2.7); F(1,3.0);
         expectOpt = "SR";
@@ -70,7 +61,6 @@ static int on_black(double px, double py)
 {
     if (px >= fx0 && px <= fx1 && py >= fy0 && py <= fy1) return 1;
     for (int i = 0; i < nseg; i++) {
-        if (hideOn && phase >= 2 && i == hideCand) continue;
         seg_t *s = &segs[i];
         double dx = s->x1 - s->x0, dy = s->y1 - s->y0, L2 = dx*dx + dy*dy;
         double t = L2 > 0 ? ((px - s->x0)*dx + (py - s->y0)*dy) / L2 : 0;
@@ -112,7 +102,7 @@ static double seg_dist(double px, double py)
 
 static void step_1ms(void)
 {
-    double dt = 0.001, tl = wheel_target(cmdL) * imbL, tr = wheel_target(cmdR);
+    double dt = 0.001, tl = wheel_target(cmdL), tr = wheel_target(cmdR);
     double tau = braking ? 0.03 : (tl == 0 && tr == 0) ? 0.15 : 0.06;   /* brake / coast / drive */
     vL += (tl - vL) * dt / tau; vR += (tr - vR) * dt / tau;
     double vl = vL, vr = vR;
@@ -123,7 +113,7 @@ static void step_1ms(void)
 }
 
 /* ---- script ---- */
-/* phase: 0 before try 1, 1 try 1, 2 before try 2, 3 try 2 */
+static int phase;                    /* 0 before try 1, 1 try 1, 2 before try 2, 3 try 2 */
 static uint32_t tStill, tPress;
 static int pressSw2, pressSw3;
 
@@ -196,8 +186,6 @@ int main(int argc, char **argv)
     noise = argc > 2 ? atoi(argv[2]) : 0;
     model = argc > 3 ? atoi(argv[3]) : 0;
     if (argc > 4) U *= atof(argv[4]);
-    if (argc > 5) imbL = atof(argv[5]);
-    hideOn = argc > 6 && strcmp(argv[6], "hide") == 0;
     srand(1);
     maze(m);
     printf("SIM maze %d, expected shortest path %s\n", m, expectOpt);

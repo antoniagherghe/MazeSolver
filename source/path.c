@@ -4,18 +4,17 @@
 #include "fsl_debug_console.h"
 
 #define PATH_MAGIC    0x50415448UL   /* "PATH" */
-#define PATH_VERSION  3U   /* 2: distances per event, 3: exits per junction + wheel trim */
+#define PATH_VERSION  2U   /* 2: distances per event (try-2 sprint) */
 
 void Path_Reset(path_rec_t *p)
 {
     memset(p, 0, sizeof(*p));
 }
 
-bool Path_Add(path_rec_t *p, char c, uint32_t dist, uint8_t exits)
+bool Path_Add(path_rec_t *p, char c, uint32_t dist)
 {
     if (p->rawLen >= PATH_MAX_LEN) return false;
     p->raw[p->rawLen] = c;
-    p->rawEx[p->rawLen] = exits;
     p->rawDist[p->rawLen] = (uint16_t)((dist > 65535U) ? 65535U : dist);
     p->rawLen++;
     return true;
@@ -65,7 +64,7 @@ uint16_t Path_Reduce(const char *in, uint16_t n, char *out)
 uint16_t Path_Optimise(path_rec_t *p)
 {
     uint16_t n = p->rawLen;
-    for (uint16_t i = 0; i < n; i++) { p->opt[i] = p->raw[i]; p->optDist[i] = p->rawDist[i]; p->optEx[i] = p->rawEx[i]; }
+    for (uint16_t i = 0; i < n; i++) { p->opt[i] = p->raw[i]; p->optDist[i] = p->rawDist[i]; }
     bool changed = true;
     while (changed) {
         changed = false;
@@ -80,7 +79,6 @@ uint16_t Path_Optimise(path_rec_t *p)
             for (int m = i + 1; m + removed < (int)n; m++) {
                 p->opt[m] = p->opt[m + removed];
                 p->optDist[m] = p->optDist[m + removed];
-                p->optEx[m] = p->optEx[m + removed];
             }
             n = (uint16_t)((int)n - removed);
             changed = true;
