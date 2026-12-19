@@ -1,6 +1,6 @@
 # Context handoff: NXP Cup line follower (FRDM-MCXN947)
 
-Last updated: 2026-12-19, 22:30 (Europe/Bucharest). See also `AGENTS.md` (how to work on
+Last updated: 2026-12-20 (Europe/Bucharest). See also `AGENTS.md` (how to work on
 this repo) and `README.md` (modes, pins, files).
 
 ## 1. Goal
@@ -36,51 +36,51 @@ owner wants slow, steady and controlled first.
 - Buttons: SW1 reset, SW2 (P0_23), SW3 (P0_6, also ISP: do not hold at power-up). Red LED
   P0_10 is the only free LED.
 
-## 3. Firmware state (`APP_MODE_LINEFOLLOW`, `include/Config.h`)
-- PID on the line position (P 11, I 2 with clamp, D 50 averaged over 20 ms), aim 1000.
-- Very slow, steady settings: straights 18 % (soft start from 14 % after every stop), creep
-  across junctions 16 % for 180 ms, steered by the PID on sensors 4-5 only. While a branch
-  shows next to the line the PID also steers on the centre sensors only.
-- **Turns have no fixed angle** (owner's request, feat/spin-turns): every turn (junction left/
-  right, corner, dead end, line lost at the edge) = stop, spin in place toward that side
-  (12 %, left x `LF_SPIN_LEFT_GAIN` 1.3 because spin left ran slower on the mat; every spin
-  starts with a 30 % / 80 ms kick) until the line is under sensors 4-5, stop, settle, follow
-  it forward. The spin must first leave the line it stands on (centre white for
-  `LF_TURN_LEAVE_MS`, 40 ms) and slows to `LF_SPIN_SLOW_SPEED` (11 %) once the new line shows
-  on the leading side of the bar. U-turns spin LEFT (`LF_UTURN_DIR -1`, owner: "only rotate
-  to the left 180"). The old arc turn is gone.
-- Junctions (left priority): branch = any of sensors 0-1 (left) or sensor 7 (right) while the
-  centre sees the line, the smoothed line position was centred, confirmed 16 ms, and not
-  within `LF_TURN_BLANK_MS` (250 ms, was 500) after a turn. Branches seen during the 16 ms
-  confirmation count too (a skewed junction can show its left branch only then). Creep, note
-  exits, then L > S > R > U-turn.
-- Line missing: ignored for 80 ms (noise). Lost at the edge -> spin toward it. Lost near the
-  middle (line ended under the bar) -> **spin LEFT until a line is found** (no more look
-  left / right scan; right only if a right branch and no left one showed in the last
-  400 ms). The spin time, in units of the learned 90-degree left time (`LF_SPIN_90_MS` 1000
-  until the first junction left turn), says what it was: < 0.35 drift (nothing recorded),
-  < 1.5 corner, else dead end. A left branch seen just before = corner.
-- Finish: all sensors black for 80 ms, only while following / creeping (a lifted car reads
-  all black too: not during spins).
-- **Course memory**: SW2 = try 1 (learn), SW3 = try 2 (replay). Try 1 records every junction
-  (exits seen, turn taken), corner, dead end and the driving time between them; at the finish
-  it removes dead ends (x+180+y rule, `Course_Simplify`) and saves the **raw recording and the
-  plan to flash** (2nd-to-last 8 KB sector, ROM flash API `drivers/fsl_flash.*` from the SDK).
-  Format v2: slot 0 = plan, slots 1-7 = the **last 7 runs** (run number `seq`), each event
-  with the spin time of its turn (`spinMs`). Also saved when try 1 is stopped by a button or
-  gives up (raw only, EV_STOP at the end; the plan is kept).
-  **Read it over USB, no debug session:** `python3 tools/course_read.py -o file.txt` (LinkServer
-  flash dump), then `tools/course_map.py`. Press SW2 to stop a run before lifting the car.
-  Try 2 makes the same moves but takes the plan's choice at each junction; sprinting
-  (`LF_FAST_SPEED`) and driving straight through known junctions
-  (`LF_REPLAY_STRAIGHT_THROUGH`) exist but are OFF for now.
-- At start-up, with a debugger connected, the car prints the stored course
-  (`#COURSE BEGIN ... #COURSE END`). `tools/course_map.py` turns that text into an HTML map.
-- `DEBUG_PRINT 0`: semihosting prints stop the car when the debugger is unplugged. Turn on only
-  for tethered tests.
-- Other modes: `APP_MODE_CALIB` (sensor live view, sweep, ADC view), `APP_MODE_SPINTEST`
-  (wheel balance and spin tests), `APP_MODE_HWTEST`, `APP_MODE_MAZE` (old, superseded by the
-  course memory in line follow mode).
+## 3. Firmware state (`APP_MODE_MAZE`, `source/maze_lhr.c`, `include/Config.h`)
+**2026-12-20 restructure (owner's request):** only the black/white sensor calibration
+(`APP_MODE_CALIB`: `calib.c`, `sensor_adc.c`, the `SENSOR_*` settings and
+`Sensors_ReadLine`) and a new maze mode are compiled. Everything else (line_follow.c with
+the course memory, maze_run/maze_solver, hw_test, spin_test, the course tools and old sim)
+moved to `archive/` unchanged; the old Config.h is `archive/include/Config.h`.
+
+Maze mode (written from README (2).md, sections 8 and 11, reusing the mat-proven driving):
+- **SW2 = try 1, explore.** Slow PID following (same gains/speeds as before: 18 %, aim pos
+  1000, creep 16 % for 180 ms). Junction = branch on sensors 0-1 / 7 with the centre on the
+  line, or all black, while centred, confirmed 16 ms, not within 250 ms after a turn. Creep,
+  note exits, then the **left-hand rule** L > S > R > B. Every turn is a spin in place until
+  the line is under sensors 4-5 (kick, left gain 1.3, slow approach, settle).
+  Recorded in `path_rec_t.raw`: `L S R` = choice at a junction (2+ exits), `B` = dead end,
+  `l r` = plain corner (info only). Line lost near the middle -> spin left, the spin time vs
+  the learned 90-degree time says drift (nothing) / corner (`l`) / dead end (`B`). A junction
+  turn whose spin finds a line at once is rewritten as `S` (straight hidden in the blind gap).
+- **Finish** (all black 80 ms while driving): raw -> `Path_Optimise` (junction letters + B,
+  x B y -> one turn, L=270 S=0 R=90 B=180) -> `opt`, saved to flash (2nd-to-last sector, one
+  record, CRC). Only a finished try 1 is saved: a stopped / failed run never overwrites a
+  good path. Old course data in that sector is ignored (different magic).
+- **SW3 = try 2.** Same driving; at every junction (2+ exits) it takes the next `opt` letter
+  (`S` is trusted even if the straight hides in the blind gap). Plain corners are just
+  turned. If a letter does not fit, the path runs out, or an unexpected dead end shows up,
+  it switches to the left-hand rule for the rest of the run. No stored path: SW3 = try 1.
+- **Try 2 is fast (2026-12-20):** try 1 stores the distance of every event (no encoders:
+  1 unit = 1 ms at the try-1 speed, `rawDist` / `optDist`, record version 2, 2 KB). Try 2
+  sprints the first `LF_SPRINT_FRAC` (55 %) of each straight at `LF_FAST_SPEED` (30 %),
+  brake pulse back to 18 %, then the junction / corner / finish is handled exactly like
+  try 1. Speed model above 18 %: units/ms = 1 + k (cmd-18)/18, k starts at 1.4 (cautious)
+  and is corrected at every junction. Safety net: a junction pattern / lost line for 6 ms
+  while still fast -> hard brake, back up at 14 % until the bar is behind the junction, then
+  on slowly (k raised by 25 %). Turns in try 2 stand still 300 + 200 ms (try 1: 500 + 400).
+  A path saved before this change (version 1) is not valid: run try 1 again.
+- Short line dropouts (< 80 ms) now drive straight on (before: repeated the last command,
+  which at the rounded tip of a dead-end line can be a hard turn: the sim car veered off
+  before its spin and could not find the line).
+- Either button while running = stop, nothing saved. 300 s run timeout (loops).
+- With a debugger attached the stored path prints at start-up (`#PATH RAW` / `#PATH OPT`).
+- PC check: `tools/sim/run.sh` = unit test of the reduction + a geometric simulation (car
+  kinematics, 8-sensor bar with the blind 2-3 gap, mat-like spin times) of try 1 + try 2 on
+  3 mazes x 2 sizes x 3 motor speed models (with wheel inertia), with and without sensor
+  dropouts, plus a safety-net stress test (no sprint margin, car 3x faster than expected:
+  every overshoot brakes, backs up and still takes the right turn). All pass; try 2 is 2-4x
+  faster than try 1 in the sim.
 
 ## 4. Test history (mat)
 - Line following and 90-degree turns worked at speed 30; dead-end spins pivoted on one wheel
@@ -109,18 +109,13 @@ owner wants slow, steady and controlled first.
   `LF_SPIN_90_MS` 1000 -> 500 (measured). `tools/course_show.py` shows the map on plug-in.
 
 ## 5. Next steps
-1. Flash feat/spin-turns, run try 1, read the recording, draw the map, compare with the mat.
-   Mat 2026-12-19: spin left stalled and pivoted around the left wheel (weak backward) with
-   the old half-speed start -> every spin now starts with a kick (`LF_SPIN_KICK_SPEED` 30 %
-   for `LF_SPIN_KICK_MS` 80 ms), NOT yet tested on the mat.
-   After the next run: `python3 tools/course_read.py`. Compare the spin times (last column)
-   of left and right junction turns -> tune `LF_SPIN_LEFT_GAIN`; set `LF_SPIN_90_MS` to the
-   real left 90-degree time; check dead ends are 'D' and corners 'C'.
-   Turn short of / past 90 degrees -> tune `LF_INCH_MS` (see Config.h).
-2. If try 1 is clean: try 2 (SW3).
-3. Later: raise speeds, enable `LF_FAST_SPEED` sprint and `LF_REPLAY_STRAIGHT_THROUGH`.
-4. Maybe: a run recorder (sensor bits + decisions in RAM, saved to flash) for detailed
-   post-run analysis (the old branch fix/junction-turns has one, `run_log.c` + `runlog.py`).
+1. Flash the fast try 2. **Run try 1 again first** (the stored path has no distances yet).
+2. Try 2 on the mat, watch: wobble on the straights at 30 % (-> lower `LF_FAST_SPEED` or
+   tune KD), emergency stops (car brakes hard and backs up before a junction: fine now and
+   then; often -> lower `LF_SPRINT_FRAC`), turns starting crooked (-> raise
+   `LF_R2_SPIN_STOP_MS`). With `DEBUG_PRINT 1` and the cable the Console shows
+   `sprint end at X of Y units`, `EMERGENCY`, and k at each junction.
+3. If clean: raise `LF_FAST_SPEED` in steps of 5 and `LF_SPRINT_FRAC` toward 0.7.
 
 ## 6. Open questions
 - Exact course rules (can try 1 continue after the finish?).

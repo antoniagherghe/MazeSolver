@@ -4,13 +4,10 @@
 /* ==========================================================
    APP MODE - pick what gets flashed
    ========================================================== */
-#define APP_MODE_HWTEST       1   /* sensors + LED + button + motor check */
-#define APP_MODE_LINEFOLLOW   2   /* PD line follower */
-#define APP_MODE_MAZE         3   /* SW2 = try 1 (learn), SW3 = try 2 (fast) */
-#define APP_MODE_CALIB        4   /* guided sensor calibration, black line on white */
-#define APP_MODE_SPINTEST     5   /* spin / U-turn tests, SW2 = next test, SW3 = repeat */
+#define APP_MODE_CALIB        1   /* black/white line sensor calibration (live view, sweep, ADC) */
+#define APP_MODE_MAZE         2   /* SW2 = try 1 explore (left-hand rule), SW3 = try 2 shortest path */
 
-#define APP_MODE              APP_MODE_LINEFOLLOW
+#define APP_MODE              APP_MODE_MAZE
 
 /* Debug prints go through semihosting (IDE Console, only while
    debugging). They are slow, keep them rare. 0 = off. */
@@ -58,13 +55,7 @@
 #define MOTOR_WEAK_GAIN       1.5f
 
 /* ==========================================================
-   HW TEST
-   ========================================================== */
-#define HWTEST_MOTOR_SPEED    30   /* % duty during the motor test */
-#define HWTEST_STEP_MS        1500
-
-/* ==========================================================
-   LINE FOLLOWER (start conservative, tune later)
+   LINE FOLLOWING + TURNS (used by both tries; values proven on the mat)
    ========================================================== */
 #define LF_LOOP_MS            2     /* control period, 500 Hz */
 /* Where the PID holds the line (pos units, -3500 left .. +3500 right, 1000 per sensor).
@@ -158,59 +149,48 @@
    this long = finish, the car stops. A crossing line passes much faster. [CALIBRATE] */
 #define LF_FINISH_MS          80
 
+
 /* ==========================================================
-   COURSE MEMORY: SW2 = try 1 (learn, left priority, records the course and saves the
-   shortest route to flash), SW3 = try 2 (replay the route, faster on straights).
+   MAZE (source/maze_lhr.c)
    ========================================================== */
-#define LF_FAST_SPEED         18    /* % on straights in try 2: same as LF_BASE_SPEED for now (no sprint) [CALIBRATE] */
-#define LF_SPRINT_FRAC        0.6f  /* sprint this part of a known segment, then slow   [CALIBRATE] */
-/* Soft start: after every stop the base speed ramps from LF_MIN_SPEED to LF_BASE_SPEED
-   (14 -> 18 in ~0.27 s). Also the sprint ramp in try 2. */
+/* Soft start: after every stop the base speed ramps from LF_MIN_SPEED to LF_BASE_SPEED. */
 #define LF_ACCEL              0.03f /* % per loop (2 ms) */
-#define LF_DECEL              0.25f /* % per loop: 45 -> 30 in 0.12 s */
-#define LF_STRAIGHT_BLANK_MS  200   /* after driving straight through a known junction, ignore it */
-/* 1: try 2 drives straight through junctions the plan says to pass, without creeping.
-   0: try 2 handles every junction exactly like try 1 (creep, then go), only the choice differs. */
-#define LF_REPLAY_STRAIGHT_THROUGH 0
-#define LF_START_DELAY_MS     1000  /* after pressing SW2 */
-#define LF_TELEMETRY_MS       200   /* print period when DEBUG_PRINT */
+#define LF_START_DELAY_MS     1000  /* after pressing SW2 / SW3 */
+/* Safety: a run longer than this stops by itself (a maze with a loop could circle forever). */
+#define MZ_RUN_TIMEOUT_MS     300000U
 
 /* ==========================================================
-   MAZE (line maze, may contain loops, finish = big black rectangle)
-   Sensor bits: 0 = left-most ... 7 = right-most (after SENSOR_* settings)
+   TRY 2 SPEED (SW3). Try 1 measures every straight (distance = time at LF_BASE_SPEED,
+   1 unit = 1 ms at that speed). Try 2 sprints the first part of each known straight,
+   brakes back to LF_BASE_SPEED well before the next junction / corner / finish, and then
+   handles it exactly like try 1. If a junction (or all white / all black) shows up while
+   still fast, it brakes hard, backs up to it slowly and handles it at the slow speed.
    ========================================================== */
-/* --- try 1 (learning): slow and CONSTANT, segment time = distance --- */
-#define MZ_EXPLORE_SPEED      30    /* % */
-#define MZ_EXPLORE_KP         8.0f
-#define MZ_EXPLORE_KD         40.0f
-#define MZ_INCH_SPEED         22    /* % while checking a junction */
-#define MZ_INCH_MS            180   /* sensor bar -> axle over the junction, at INCH speed  [CALIBRATE] */
-#define MZ_GOAL_MS            120   /* all 8 sensors black this long while inching = finish [CALIBRATE] */
-#define MZ_DEADEND_MS         60    /* no line this long = dead end */
-#define MZ_TURN_SPEED         30    /* % spin speed */
-#define MZ_TURN_MIN_MS        120   /* ignore the line at the start of a spin (leave current line) */
-#define MZ_TURN_TIMEOUT_MS    2500  /* give up a spin after this */
-#define MZ_GOAL_BACKOUT_MS    350   /* reverse out of the finish before turning (after-goal exploring) */
-/* Correction added to every measured segment time so positions add up:
-   + time the bar is ahead of the axle, - acceleration loss.            [CALIBRATE] */
-#define MZ_SEG_CORR_MS        ((MZ_INCH_MS * MZ_INCH_SPEED) / MZ_EXPLORE_SPEED - 60)
-/* 1: after touching the finish in try 1, back out and check only the branches
-   that could give a shorter route, then return to the finish.
-   Use ONLY if the rules let try 1 continue after touching the finish. */
-#define MZ_EXPLORE_AFTER_GOAL 0
-#define MZ_SEG_NOISE          0.06f /* expected timing error per segment (for loop matching) */
-
-/* --- try 2 (fast replay) --- */
-#define MZ_FAST_SPEED         70    /* % on long straights */
-#define MZ_FAST_KP            6.0f
-#define MZ_FAST_KD            60.0f
-#define MZ_APPROACH_SPEED     35    /* % near a junction */
-#define MZ_SPRINT_FRAC        0.60f /* sprint this fraction of the predicted segment time */
-#define MZ_STRAIGHT_BLANK_MS  80    /* after driving straight through a junction, ignore sides */
-#define MZ_TURN_COST_MS       350   /* planning penalty per 90 deg turn (explore-time ms) */
-
-/* --- safety --- */
-#define MZ_RUN_TIMEOUT_MS     180000
-#define MZ_MAX_SEGMENT_MS     15000 /* no junction for this long = something is wrong, stop */
+/* Sprint speed on the straights. Oscillates / leaves the line on straights -> lower. [CALIBRATE] */
+#define LF_FAST_SPEED         30    /* % (try 1 drives at LF_BASE_SPEED = 18) */
+#define LF_FAST_MAX_SPEED     45    /* % wheel clamp while sprinting (room for steering) */
+#define LF_SPRINT_ACCEL       0.06f /* % per loop: 18 -> 30 in 0.4 s (wheel slip -> lower) */
+/* Sprint until this part of the straight is done (estimated), then brake to the slow speed.
+   Emergency stops (LED / debug "EMERGENCY") happen often -> lower; never -> raise slowly. */
+#define LF_SPRINT_FRAC        0.55f
+#define LF_SPRINT_MIN_UNITS   450   /* shorter straights: no sprint (~ 450 ms at try-1 speed) */
+#define LF_SPRINT_MAX_ERR     1200  /* only start sprinting with the line this close to the aim */
+#define LF_SPRINT_BRAKE_MS    60    /* end of a sprint: brake pulse, then on at LF_BASE_SPEED */
+#define LF_SLOW_SETTLE_MS     200   /* after that the car counts as slow again */
+/* Distance model while fast: units/ms = 1 + K * (speed - BASE) / BASE (K = 1: speed is
+   proportional to the command). Started cautious (K high = assumes the car is faster, ends
+   the sprint earlier) and corrected at every junction of try 2.                     */
+#define LF_FAST_K_INIT        1.4f
+#define LF_FAST_K_MIN         0.5f
+#define LF_FAST_K_MAX         3.0f
+/* Safety net while fast */
+#define LF_EMERG_CONFIRM      3     /* loops (6 ms) of a junction / lost pattern = emergency */
+#define LF_EMERG_BRAKE_MS     200   /* hard brake */
+#define LF_BACKUP_SPEED       14    /* % backing up to the junction */
+#define LF_BACKUP_MAX_MS      900   /* give up backing up after this (then drive on slowly) */
+/* Turns in try 2: shorter standstill before and after the spin (try 1: 500 / 400 ms).
+   Spins overshoot or start crooked -> raise back toward the try-1 values.           [CALIBRATE] */
+#define LF_R2_SPIN_STOP_MS    300
+#define LF_R2_SPIN_SETTLE_MS  200
 
 #endif

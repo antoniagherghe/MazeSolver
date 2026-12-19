@@ -19,12 +19,14 @@ NXPCUP shield. Upstream docs: https://gitfront.io/r/cristiannxp/xHvo63TFm7h4/NXP
 
 ## Code layout
 - `source/main.c`: init, then runs the mode chosen by `APP_MODE` in `include/Config.h`
-  (HWTEST / CALIB / LINEFOLLOW / MAZE).
+  (CALIB / MAZE).
 - `source/board_io.c`: Millis() (SysTick 1 kHz), red LED P0_10, SW2 P0_23 / SW3 P0_6,
   `Sensors_ReadRow/ReadLine`, `Motors_Set`.
-- `source/hw_test.c`, `calib.c`, `line_follow.c`, `maze_run.c`: the modes.
-- `source/maze_solver.c`: pure maze logic (mapping with loop detection by time-based
-  position, Dijkstra plan). Test it on the host with `tools/maze_sim.c`.
+- `source/calib.c` (sensor calibration) and `source/maze_lhr.c` (maze: try 1 left-hand
+  rule, try 2 shortest path): the modes.
+- `source/path.c`: pure path logic (letters, dead-end removal). `path_flash.c`: flash storage.
+  Test on the host with `tools/sim/run.sh`.
+- `archive/`: old modes and tools, not compiled.
 - Output: `PRINTF` uses semihosting (SDK_DEBUGCONSOLE=0), so it shows in the IDE Console
   only during a Debug session. It is slow. `DEBUG_PRINT` in Config.h turns it off.
 - `source/hbridge.c`, `include/hbridge.h`: the motor driver.

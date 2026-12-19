@@ -7,10 +7,10 @@ The starting point is NXP's line-follower template
 ([NXP-Linefollower](https://gitfront.io/r/cristiannxp/xHvo63TFm7h4/NXP-Linefollower/)).
 We build our own line-following and maze-solving logic on top of it.
 
-> **Status (19 Dec):** firmware has four modes (hardware test, sensor calibration,
-> PD line follower, maze solver). Motor wiring is confirmed. Sensor thresholds
-> (RV1/RV2) are being tuned, and line following and the maze are not tested on the track yet.
-> Full details: [`context.md`](context.md).
+> **Status:** the firmware has two modes: black/white **sensor calibration** and the
+> **maze solver** (try 1 explores with the left-hand rule and records every turn, try 2
+> drives the shortest path). The maze mode passes the PC simulation; not yet tested on the
+> mat. Older modes are kept, not compiled, in `archive/`. Full details: [`context.md`](context.md).
 
 ---
 
@@ -91,11 +91,8 @@ Set `APP_MODE` in `include/Config.h`, then build and debug:
 
 | `APP_MODE` | What it does |
 |---|---|
-| `APP_MODE_HWTEST` | Red LED blinks, prints both sensor groups, SW2 runs a 7-step motor test (lift the wheels!) |
-| `APP_MODE_CALIB` | Live view of both sensor groups for tuning RV1/RV2. SW2 = one-sweep auto-detect that prints the `SENSOR_*` lines for `Config.h`. SW3 = ADC view: the 10 sensor pins that have an ADC channel as 0..4095 (SW2 there = min/max). These pins are LM339 outputs, so expect ~0 or ~4095; the real sensor voltage is only on the LM339 inputs (multimeter) |
-| `APP_MODE_LINEFOLLOW` | Slow, steady PID line follower for a 90-degree-turn course with left priority. The PID also steers the creep across junctions (on the centre sensors only). Every turn (junction, corner, dead end) stops, spins in place toward that side until the line is under the middle of the bar, then drives forward with a soft start; no fixed 90/180-degree angles. When the line ends under the bar the car spins left only (dead end = 180, missed corner = 90). Press SW2 to stop before lifting the car (lifted, it reads all black like the finish). Stops on the finish rectangle. **SW2 = try 1**: learns the course and saves the shortest route (dead ends removed) to flash; LED blinks slowly when saved, fast if saving failed. **SW3 = try 2**: replays the route (no dead ends; sprinting and straight-through are built in but off for now). Either button stops. At power-up the LED blinks 3 times if a course is stored |
-| `APP_MODE_SPINTEST` | Spin / U-turn and wheel-balance tests (SW2 next test, SW3 repeat), see `source/spin_test.c` |
-| `APP_MODE_MAZE` | SW2 = try 1 (learn the maze, store the shortest path), SW3 = try 2 (fast replay) |
+| `APP_MODE_CALIB` | Black/white line sensor calibration. Live view of both sensor groups for tuning RV1/RV2. SW2 = one-sweep auto-detect that prints the `SENSOR_*` lines for `Config.h`. SW3 = ADC view of the sensor pins |
+| `APP_MODE_MAZE` (default) | **SW2 = try 1, explore**: slow line following, left-hand rule at every junction (Left > Straight > Right > Back), every turn is recorded (`L S R` at junctions, `B` at dead ends, `l r` at plain corners). At the finish box the dead ends are removed (`LBL=S`, `LBS=R`, `SBL=R`, ...) and the shortest path is saved to flash (LED slow blink = saved, very fast blink = save failed). **SW3 = try 2, shortest path, fast**: each junction takes the next letter of the saved path. Try 1 also measured every straight, so try 2 sprints the first part of each straight (`LF_FAST_SPEED`), brakes back to the try-1 speed before the next junction and handles it like try 1; if a junction shows up while still fast it brakes hard and backs up to it. If the path does not fit it carries on slowly with the left-hand rule. Either button stops a run (nothing saved). 3 LED blinks at power-up = a path is stored. With a debugger attached the stored path is printed at start-up (`#PATH RAW ...` / `#PATH OPT ...`) |
 
 ### 6. Watch the output
 
@@ -116,6 +113,14 @@ and make). Build once in the IDE first, because that build generates the makefil
 ./build.sh clean    # clean
 ```
 
+On Linux, `tools/build_linux.sh` builds `build/nxpcup-linefollower.axf` with the IDE's
+toolchain and flags, and LinkServer flashes it without opening the IDE:
+
+```bash
+tools/build_linux.sh
+/usr/local/LinkServer/LinkServer flash MCXN947:FRDM-MCXN947 load build/nxpcup-linefollower.axf
+```
+
 If the IDE is installed somewhere else, set `MCUX_IDE_DIR`, for example:
 
 ```bash
@@ -128,23 +133,17 @@ MCUX_IDE_DIR=/Applications/MCUXpressoIDE_<version>/ide ./build.sh
 
 ```
 source/main.c        Init, then runs the mode chosen by APP_MODE
-source/board_io.c    Millis(), red LED, SW2/SW3, sensor reading, Motors_Set(left, right)
-source/hw_test.c     Hardware test mode
-source/calib.c       Sensor calibration mode
-source/course.c      Course memory: recording, dead-end removal (host-testable)
-source/course_flash.c  Stores the course plan in flash (ROM flash API, drivers/fsl_flash.*)
-source/spin_test.c   Spin / wheel-balance test mode
-tools/course_show.py Plug the car in, run it: reads the course, saves new runs in tools/runs/, opens the map (--watch: every plug-in)
-tools/course_autoshow.sh  install: runs course_show.py --watch in the background from login (macOS LaunchAgent)
-tools/course_read.py Reads the stored course over USB (plan + last 7 runs, spin times): python3 tools/course_read.py -o course.txt
-tools/course_map.py  Draws the course try 1 recorded (from course_read.py, or printed at start-up with a debugger)
-source/sensor_adc.c  Register-level LPADC readout of the sensor pins (ADC view)
-source/line_follow.c PD line follower
-source/maze_run.c    Maze runner: junction detection, turns, try 1 / try 2
-source/maze_solver.c Maze logic (no hardware): mapping with loops, Dijkstra plan
+source/board_io.c    Millis(), red LED, SW2/SW3, sensor reading (polarity/order/ignore from Config.h), Motors_Set(left, right)
+source/calib.c       Black/white sensor calibration mode
+source/sensor_adc.c  Register-level LPADC readout of the sensor pins (ADC view of the calibration)
+source/maze_lhr.c    Maze mode: line following, junctions, spins, try 1 (left-hand rule) / try 2 (shortest path)
+source/path.c        Path memory (host-testable): turn letters, dead-end removal, CRC
+source/path_flash.c  Stores the path in flash (ROM flash API, drivers/fsl_flash.*)
 source/hbridge.c     Motor driver (HbridgeInit / HbridgeSpeed / HbridgeBrake)
 include/Config.h     All tuning constants and the APP_MODE switch
-tools/maze_sim.c     Host simulator for maze_solver.c (random mazes with loops)
+tools/sim/run.sh     PC tests: dead-end removal + full try 1 / try 2 simulation (3 mazes, 3 motor models, safety-net stress test)
+tools/build_linux.sh Command-line build on Linux with the IDE toolchain (build/nxpcup-linefollower.axf)
+archive/             Old modes and tools (line follower with course memory, maze mapper, tests), not compiled
 context.md           Full project context, test results and next steps
 board/               Pin mux, clocks, peripherals. Generated by Config Tools, don't hand-edit
 nxpcup-linefollower.mex   Config Tools project: open it to change pins and peripherals
@@ -178,12 +177,11 @@ Motors usually stall below a speed of about 20. Start testing between 30 and 60.
 ## Roadmap
 
 - [x] Confirm which motor is left or right
-- [ ] Tune RV1/RV2 and confirm sensor group, polarity and order (calibration mode)
-- [x] PD line follower written. Not yet tested on the track
-- [ ] Tune line following speed / KP / KD
-- [x] Junction detection and maze solver written (try 1 learns, try 2 replays fast; handles loops)
-- [ ] Calibrate maze timing on the official maze sample
-- [ ] Handle curves and angled lines in try 1 mapping
+- [x] Sensor group, polarity and order confirmed (S17 = left, S14/S15 ignored)
+- [x] Slow, steady line following and spin-in-place turns (tested on the mat)
+- [x] Maze mode: left-hand-rule exploration + shortest-path replay (PC simulation passes)
+- [ ] Test try 1 / try 2 on the mat
+- [ ] Then: raise the speed in try 2
 
 ## Credits and licences
 

@@ -29,3 +29,11 @@ tools/runs/latest.html
 !tools/course_*.bin
 !tools/runs/*.bin
 __pycache__/
+/build/obj/
+/build/*.axf
+/build/*.bin
+/build/*.map
+/build/warnings.txt
+# flash sectors backed up from the car (data, keep them)
+!archive/tools/course_*.bin
+!archive/tools/runs/*.bin

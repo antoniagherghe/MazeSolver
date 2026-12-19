@@ -6,7 +6,7 @@ Read this first, then `context.md` (current state, hardware facts, test history)
 ## What this is
 Firmware for an NXP Cup line follower (FRDM-MCXN947, Cortex-M33, MCUXpresso SDK) that learns
 a course of straights and 90-degree turns on try 1 and replays the shortest route on try 2.
-Everything is in `APP_MODE_LINEFOLLOW` (`source/line_follow.c`); all tunables are in
+Everything is in `APP_MODE_MAZE` (`source/maze_lhr.c`); all tunables are in
 `include/Config.h`.
 
 ## Golden rules
@@ -35,38 +35,38 @@ New files also need `File > Refresh` on the project in the IDE. (The proper fix 
 re-import the root folder as the IDE project; not done yet.)
 
 ## Build, check, flash, read
+- Linux (this PC): `tools/build_linux.sh` builds `build/nxpcup-linefollower.axf` with the IDE
+  toolchain and the IDE's flags (linker scripts in `build/ld/`). Flash without the IDE:
+  `/usr/local/LinkServer/LinkServer flash MCXN947:FRDM-MCXN947 load build/nxpcup-linefollower.axf`
+  (only the program sectors are rewritten; the path sector at 0x1FC000 is kept).
 - Compile check without the IDE: `./build.sh` on the Mac (IDE toolchain), or any
   `arm-none-eabi-gcc` / `clang --target=thumbv8m.main-none-eabi` with the project headers.
-- PC simulation and unit tests: `tools/sim/run.sh` (needs only gcc). 13 scripted scenarios
-  (corners, junctions, crossroads, dead end (left spin, classified by spin time), missed corners, skewed junction, finish, noise, false junctions after a
-  turn) plus dead-end removal tests. Add a scenario to `tools/sim/sim_stubs.c` for every bug
-  found on the mat. Build define `LF_HOST_SIM` skips hardware register access.
+- PC simulation and unit tests: `tools/sim/run.sh` (needs only gcc; `VERBOSE=1` for every
+  decision). Unit test of the dead-end removal + a geometric simulation (`tools/sim/maze_sim.c`:
+  car kinematics, sensor bar with the blind gap) of try 1 + try 2 on drawn mazes, with and
+  without dropouts. Add a maze to `maze()` for every bug found on the mat. Build define
+  `LF_HOST_SIM` skips hardware register access.
 - Flash: in the IDE, Project > Build Project, then Run > Debug Last Launched (MCU-LINK
   CMSIS-DAP; answer "Yes" to the MCXN947 vs MCXN947VDFT mismatch), Resume, then Terminate.
   The owner then unplugs USB-C and presses SW1. Flashing keeps the stored course (flash
   hashing, only program sectors are rewritten).
-- Show the course: `python3 tools/course_show.py` (reads the car, saves new runs in
-  `tools/runs/`, opens the map; `--watch` = on every plug-in, `tools/course_autoshow.sh
-  install` runs that from login). Commit `tools/runs/` after mat sessions.
-- Read the course: `python3 tools/course_read.py -o course.txt` (LinkServer flash dump over
-  USB, no debug session; plan + the last 7 runs with spin times). Or: start a debug session
-  and Resume; the car prints `#COURSE BEGIN` ...
-  `#COURSE END` in the Console. Save it to a text file and run
-  `python3 tools/course_map.py console.txt -o map.html`.
+- Read the path: start a debug session and Resume; the car prints `#PATH RAW ...` and
+  `#PATH OPT ...` in the Console. (The old course tools are in `archive/tools/` and read the
+  old format only.)
 
 ## Code map (main parts)
-- `source/line_follow.c`: state machine IDLE/ARMING/RUN/JUNCTION/TURN/DONE. RUN = PID +
-  junction detection; JUNCTION = creep and note exits, decide (left priority, or the plan in
-  try 2); TURN = stop, spin in place toward the side until the line is under sensors 4-5, settle (every turn: junction, corner, U-turn,
-  lost line). A lost line near the middle spins left and the spin time tells drift /
-  corner / dead end (`classify_lost`).
-- `source/course.c` (pure, host-testable): event recording, `Course_Simplify` (dead-end
-  removal), CRC, dump. `source/course_flash.c`: plan + the last 7 raw runs in flash
-  (`tools/course_read.py` reads them over USB).
+- `source/maze_lhr.c` (`APP_MODE_MAZE`): state machine IDLE/ARMING/FOLLOW/JUNCTION/TURN/DONE.
+  SW2 = try 1 (left-hand rule, records L/S/R/B + corners l/r), SW3 = try 2 (shortest path,
+  falls back to the left-hand rule). Every turn = stop, spin in place until the line is under
+  sensors 4-5, settle. A lost line near the middle spins left; the spin time tells drift /
+  corner / dead end.
+- `source/path.c` (pure, host-testable): path letters, `Path_Reduce` (x B y -> one turn), CRC.
+  `source/path_flash.c`: one record in the 2nd-to-last flash sector.
 - `source/board_io.c`: sensors (`Sensors_ReadLine` applies polarity, ignore mask, order),
   `Motors_Set` (min duty, weak-direction gain, channel mapping), buttons, LED, `Millis()`.
-- `source/spin_test.c`, `source/calib.c`, `source/sensor_adc.c`, `source/hw_test.c`: test modes.
-- `source/maze_run.c`, `source/maze_solver.c`: older maze approach (APP_MODE_MAZE), unused.
+- `source/calib.c`, `source/sensor_adc.c` (`APP_MODE_CALIB`): black/white sensor calibration.
+- `archive/`: old line follower + course memory, maze mapper, hw/spin tests, old tools. Not
+  compiled.
 
 ## Things that bit us
 - Sensors S14/S15 are ignored; the PID aims at position 1000, not 0. Junction edges: left = any

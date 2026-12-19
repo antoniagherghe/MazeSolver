@@ -7,11 +7,8 @@
 #include "hbridge.h"
 #include "Config.h"
 #include "board_io.h"
-#include "hw_test.h"
-#include "line_follow.h"
-#include "maze_run.h"
 #include "calib.h"
-#include "spin_test.h"
+#include "maze_lhr.h"
 
 int main(void)
 {
@@ -33,16 +30,10 @@ int main(void)
     BoardIO_Init();
     DelayMs(100);
 
-#if APP_MODE == APP_MODE_HWTEST
-    HwTest_Run();
-#elif APP_MODE == APP_MODE_LINEFOLLOW
-    LineFollow_Run();
-#elif APP_MODE == APP_MODE_MAZE
-    MazeRun();
+#if APP_MODE == APP_MODE_MAZE
+    MazeLhr_Run();
 #elif APP_MODE == APP_MODE_CALIB
     Calib_Run();
-#elif APP_MODE == APP_MODE_SPINTEST
-    SpinTest_Run();
 #else
 #error "Set APP_MODE in Config.h"
 #endif
