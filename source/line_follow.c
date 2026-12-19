@@ -3,8 +3,9 @@
  *  - EXPLORER (SW2): slow and steady, left priority, learns the course (every junction,
  *    corner, dead end and the driving time between them) and stores it, plus the shortest
  *    route (dead ends removed), in flash.
- *  - SPEEDSTER (SW3): drives that route: sprints the straights (LF_FAST_SPEED, by distance) and slows
- *    to LF_BASE_SPEED before each known event, takes the route's turn at each junction as a
+ *  - SPEEDSTER (SW3 short press), AGGRESSIVE (hold SW3 1 s) and AGGRESSIVER (hold SW3 2 s): drive
+ *    that route with the speeds of their profile (s_prof): sprint the straights by distance and slow
+ *    to the profile's approach speed before each known event, take the route's turn at each junction as a
  *    quick spin in place (short brake, no long stop or settle), drives straight through known straight junctions. If what
  *    it finds does not match the route it continues with the explorer's rules (route.c).
  *  - Either button stops a run. LED blinks fast during the start delay.
@@ -170,7 +171,9 @@ typedef struct {
     uint32_t tClear;                /* centre white since (0 = sees the line) */
     uint32_t spinMs;                /* time spinning until the line was found */
     spin_reason_t reason;
-    bool quick;                     /* speedster: short stop and settle, faster spin */
+    bool quick;                     /* route runs: short stop and settle, faster spin */
+    uint32_t quickStopMs, quickSettleMs;
+    int32_t quickSpin;
 } lf_spin_t;
 
 static void spin_start(lf_spin_t *s, int32_t dir, uint32_t now, spin_reason_t reason)
@@ -189,10 +192,14 @@ static void spin_start(lf_spin_t *s, int32_t dir, uint32_t now, spin_reason_t re
 /* speedster turn: the same spin in place (the pivot must be the middle of the axle, so the
    bar ends up on the new line; an arc around one wheel leaves it half a car width off), but
    only a short brake before and a short settle after, and a faster spin */
-static void quick_spin_start(lf_spin_t *s, int32_t dir, uint32_t now, spin_reason_t reason)
+static void quick_spin_start(lf_spin_t *s, int32_t dir, uint32_t now, spin_reason_t reason,
+                             uint32_t stopMs, int32_t spinSpeed, uint32_t settleMs)
 {
     spin_start(s, dir, now, reason);
     s->quick = true;
+    s->quickStopMs = stopMs;
+    s->quickSpin = spinSpeed;
+    s->quickSettleMs = settleMs;
 }
 
 /* the centre has seen white for LF_TURN_LEAVE_MS: the car left the line it was on, so the
@@ -212,15 +219,15 @@ static spin_result_t spin_step(lf_spin_t *s, uint8_t bits, uint32_t now, const l
     const uint8_t centre = m->centre;
     uint32_t tp = now - s->tPhase;
     if (s->phase == 0U) {                         /* stop: no forward momentum */
-        if (s->quick) { if (tp < LF_QUICK_STOP_MS) Motors_Brake(); }
+        if (s->quick) { if (tp < s->quickStopMs) Motors_Brake(); }
         else brake_then_coast(tp);
-        if (tp >= (s->quick ? LF_QUICK_STOP_MS : LF_SPIN_STOP_MS)) { s->phase = 1U; s->tPhase = now; }
+        if (tp >= (s->quick ? s->quickStopMs : LF_SPIN_STOP_MS)) { s->phase = 1U; s->tPhase = now; }
         return SPIN_BUSY;
     }
     if (s->phase == 2U) {                         /* stand still on the new line */
-        if (s->quick) { if (tp < LF_QUICK_SETTLE_MS) Motors_Brake(); }
+        if (s->quick) { if (tp < s->quickSettleMs) Motors_Brake(); }
         else brake_then_coast(tp);
-        return (tp >= (s->quick ? LF_QUICK_SETTLE_MS : LF_SPIN_SETTLE_MS)) ? SPIN_DONE : SPIN_BUSY;
+        return (tp >= (s->quick ? s->quickSettleMs : LF_SPIN_SETTLE_MS)) ? SPIN_DONE : SPIN_BUSY;
     }
 
     bool centreSees = (bits & centre) != 0U;
@@ -228,7 +235,7 @@ static spin_result_t spin_step(lf_spin_t *s, uint8_t bits, uint32_t now, const l
     uint8_t leading = (s->dir < 0) ? m->leftEdge : m->rightEdge;
     if (s->armed && (bits & leading) != 0U) s->approach = true;
 
-    spin_motors(s->dir, s->approach ? LF_SPIN_SLOW_SPEED : s->quick ? LF_QUICK_SPIN_SPEED : LF_SPIN_SPEED, tp);
+    spin_motors(s->dir, s->approach ? LF_SPIN_SLOW_SPEED : s->quick ? s->quickSpin : LF_SPIN_SPEED, tp);
 
     if (tp > LF_TURN_TIMEOUT_MS) return SPIN_TIMEOUT;
     if (s->armed && tp >= LF_TURN_MIN_MS && centreSees) {
@@ -240,7 +247,30 @@ static spin_result_t spin_step(lf_spin_t *s, uint8_t bits, uint32_t now, const l
 }
 
 /* ---- course memory (the explorer learns, the speedster drives the route) ---- */
+/* LFM_SPEEDSTER = every run that drives the stored route; how fast is its profile */
 typedef enum { LFM_EXPLORER, LFM_SPEEDSTER } lf_mode_t;
+
+/* speeds of the route runs (Config.h LF_SPD_* / LF_AGR_* / LF_AGX_*) */
+typedef struct {
+    const char *name;
+    float fast;             /* % sprint */
+    float base;             /* % approach: every known event is met at this speed */
+    float sprintFrac;       /* sprint until this part of the distance to the event */
+    float brakeMsPerPct;    /* end of a sprint: brake pulse, ms per % over base (0 = coast) */
+    uint32_t quickStopMs, quickSettleMs;
+    int32_t quickSpin;      /* % spin in place */
+} lf_prof_t;
+
+static const lf_prof_t s_profiles[3] = {
+    { "speedster",   LF_FAST_SPEED, LF_BASE_SPEED, LF_SPRINT_FRAC, 0.0f,
+      LF_QUICK_STOP_MS, LF_QUICK_SETTLE_MS, LF_QUICK_SPIN_SPEED },
+    { "aggressive",  LF_AGR_FAST_SPEED, LF_AGR_BASE_SPEED, LF_AGR_SPRINT_FRAC, LF_AGR_BRAKE_MS_PER_PCT,
+      LF_AGR_QUICK_STOP_MS, LF_AGR_QUICK_SETTLE_MS, LF_AGR_QUICK_SPIN_SPEED },
+    { "aggressiver", LF_AGX_FAST_SPEED, LF_AGX_BASE_SPEED, LF_AGX_SPRINT_FRAC, LF_AGX_BRAKE_MS_PER_PCT,
+      LF_AGX_QUICK_STOP_MS, LF_AGX_QUICK_SETTLE_MS, LF_AGX_QUICK_SPIN_SPEED },
+};
+static const lf_prof_t *s_prof = &s_profiles[0];
+static uint8_t s_level;         /* 0 speedster, 1 aggressive, 2 aggressiver */
 static crs_plan_t s_rec;        /* what this run recorded (both runs record) */
 static crs_plan_t s_plan;       /* route for the speedster (from flash or the last explorer run) */
 static bool s_planValid;
@@ -263,7 +293,11 @@ static bool save_run(lf_mode_t mode, uint32_t runMs, bool finished)
 {
     uint32_t t = runMs / 10U;
     if (t > CRS_INFO_TIME_MASK) t = CRS_INFO_TIME_MASK;
-    s_rec.info = (uint16_t)(t | ((mode == LFM_SPEEDSTER) ? CRS_INFO_SPEEDSTER : 0U));
+    if (mode == LFM_SPEEDSTER) {
+        if (t > CRS_INFO_ROUTE_TIME_MASK) t = CRS_INFO_ROUTE_TIME_MASK;
+        t |= CRS_INFO_SPEEDSTER | ((uint32_t)s_level << CRS_INFO_LEVEL_SHIFT);
+    }
+    s_rec.info = (uint16_t)t;
     s_raw = s_rec;
     Course_Seal(&s_raw);
     s_rawValid = true;
@@ -349,6 +383,32 @@ static void print_plan(const crs_plan_t *p)
 }
 #endif
 
+/* SW3 was just pressed: how long is it held? LED blinks once at LF_HOLD_AGGRESSIVE_MS and twice
+   at LF_HOLD_AGGRESSIVER_MS so the driver knows when to let go. 0 = speedster (short press),
+   1 = aggressive, 2 = aggressiver. Blocks until released (the car is standing still). */
+static void led_blinks(int n)
+{
+    for (int i = 0; i < n; i++) { LedRed_Set(true); DelayMs(120); LedRed_Set(false); DelayMs(120); }
+}
+
+static uint8_t sw3_hold_level(void)
+{
+    uint32_t t0 = Millis(), tUp = 0;
+    uint8_t level = 0;
+    while (1) {
+        uint32_t now = Millis(), held = now - t0;
+        if (level < 1U && held >= LF_HOLD_AGGRESSIVE_MS)  { level = 1U; led_blinks(1); }
+        if (level < 2U && held >= LF_HOLD_AGGRESSIVER_MS) { level = 2U; led_blinks(2); }
+        if (Sw3_IsPressed()) {
+            tUp = 0U;
+        } else {
+            if (tUp == 0U) tUp = now ? now : 1U;
+            else if ((uint32_t)(now - tUp) >= LF_HOLD_RELEASE_MS) return level;
+        }
+        if (held > 10000U) return level;                  /* stuck button */
+    }
+}
+
 void LineFollow_Run(void)
 {
     lf_state_t st = ST_IDLE;
@@ -391,6 +451,9 @@ void LineFollow_Run(void)
     uint32_t tSeg = 0;              /* start of the current segment (left the last event) */
     uint32_t blankUntil = 0;        /* speedster: ignore junctions until then (straight through) */
     uint32_t turnBlankUntil = 0;    /* no junction checks until then (just finished a turn) */
+    uint32_t brakeUntil = 0;        /* route runs: brake pulse at the end of a sprint until then */
+    bool sprintOver = false;        /* this segment's sprint has ended: no second one */
+    uint16_t sprintIdx = 0xFFFFU;   /* route event the sprint flag belongs to */
     float baseCmd = (float)LF_MIN_SPEED;  /* smoothed base speed: soft start, speedster sprint */
     bool saveOk = false;
     char choice = 'S';
@@ -404,7 +467,7 @@ void LineFollow_Run(void)
 
     Motors_Stop();
 #if DEBUG_PRINT
-    PRINTF("\r\n=== LINE FOLLOW (left priority) ===\r\nSW2 = explorer (learns the course), SW3 = speedster (drives the route), either one stops.\r\n");
+    PRINTF("\r\n=== LINE FOLLOW (left priority) ===\r\nSW2 = explorer (learns the course), SW3 = speedster (hold 1 s = aggressive, 2 s = aggressiver), either one stops.\r\n");
     PRINTF("Stored plan in flash: %s\r\n", s_planValid ? "yes" : "no");
     if (s_planValid) print_plan(&s_plan);
     PRINTF("Sensors used: "); PrintBits(validMask);
@@ -427,7 +490,10 @@ void LineFollow_Run(void)
                     mode = LFM_EXPLORER;
                     Course_Reset(&s_rec);
                     st = ST_ARMING; tState = now;
-                } else if (s_planValid) {       /* speedster: drive the route */
+                } else if (s_planValid) {       /* route run: how long SW3 is held picks the speed */
+                    s_level = sw3_hold_level();
+                    s_prof = &s_profiles[s_level];
+                    now = Millis();
                     mode = LFM_SPEEDSTER;
                     Course_Reset(&s_rec);
                     Route_Start(&route, &s_plan, LF_EXPLORER_SPEED - LF_SPEED_DEADBAND);
@@ -465,7 +531,7 @@ void LineFollow_Run(void)
             tLeftSeen = 0U; tRightSeen = 0U;
             tSeg = now; tRun = now; blankUntil = 0; baseCmd = (float)LF_MIN_SPEED;
 #if DEBUG_PRINT
-            PRINTF("GO (%s)\r\n", mode == LFM_EXPLORER ? "explorer" : "speedster");
+            PRINTF("GO (%s)\r\n", mode == LFM_EXPLORER ? "explorer" : s_prof->name);
 #endif
         }
 
@@ -505,7 +571,7 @@ void LineFollow_Run(void)
                 (void)Course_Add(&s_rec, EV_FINISH, 0U, 'S', (uint32_t)(tAllBlack - tSeg));
                 saveOk = save_run(mode, tAllBlack - tRun, true);
 #if DEBUG_PRINT
-                PRINTF("FINISH (%s, %u ms, %s)\r\n", mode == LFM_EXPLORER ? "explorer" : "speedster",
+                PRINTF("FINISH (%s, %u ms, %s)\r\n", mode == LFM_EXPLORER ? "explorer" : s_prof->name,
                        (unsigned)(tAllBlack - tRun), route.onRoute ? "on route" : "off route");
                 PRINTF("Run %s to flash\r\n", saveOk ? "saved" : "NOT saved");
                 if (mode == LFM_EXPLORER) print_plan(&s_plan);
@@ -615,7 +681,8 @@ void LineFollow_Run(void)
                     st = ST_RUN; tSeen = now; pid_reset(&pid); posAvg = (float)LF_TARGET_POS;
                     tSeg = now;
                 } else if (onRoute) {
-                    st = ST_TURN; quick_spin_start(&spin, turnDir, now, SPIN_FOR_JUNCTION);
+                    st = ST_TURN; quick_spin_start(&spin, turnDir, now, SPIN_FOR_JUNCTION, s_prof->quickStopMs,
+                                                   s_prof->quickSpin, s_prof->quickSettleMs);
                 } else {
                     st = ST_TURN; spin_start(&spin, turnDir, now, SPIN_FOR_JUNCTION);
                 }
@@ -708,22 +775,42 @@ void LineFollow_Run(void)
                explorer speed before the next event; ramped so the car does not jerk.
                The explorer drove the segment in expectMs at LF_BASE_SPEED: at the sprint
                speed the same distance takes about BASE / FAST as long. */
-            float baseTarget = (float)LF_BASE_SPEED;
+            /* route runs on route: their profile's approach speed; else the explorer's */
+            bool onR = (mode == LFM_SPEEDSTER) && route.onRoute;
+            float baseSpd = onR ? s_prof->base : (float)LF_BASE_SPEED;
+            float baseTarget = baseSpd;
             float expDist = Route_ExpectedDist(&route);
-            if (mode == LFM_SPEEDSTER && route.onRoute && expDist > 0.0f) {
+            if (route.idx != sprintIdx) { sprintIdx = route.idx; sprintOver = false; }
+            if (onR && expDist > 0.0f && !sprintOver) {
                 /* sprint while, after slowing down from the current speed, it would still be
-                   short of LF_SPRINT_FRAC of the explorer's distance to the next event */
-                float over = baseCmd - (float)LF_BASE_SPEED;
-                float brakeDist = (over > 0.0f) ? (over / LF_DECEL) * (float)LF_LOOP_MS *
-                                                  0.5f * (baseCmd + (float)LF_BASE_SPEED) : 0.0f;
-                if (route.segDist + brakeDist < LF_SPRINT_FRAC * expDist) baseTarget = (float)LF_FAST_SPEED;
+                   short of sprintFrac of the explorer's distance to the next event */
+                float over = baseCmd - baseSpd;
+                float brakeDist = 0.0f;
+                if (over > 0.0f) {
+                    brakeDist = (s_prof->brakeMsPerPct > 0.0f)
+                        ? over * s_prof->brakeMsPerPct * 0.5f * (baseCmd - LF_SPEED_DEADBAND)   /* brake pulse */
+                        : (over / LF_DECEL) * (float)LF_LOOP_MS * 0.5f * (baseCmd + baseSpd);
+                }
+                if (route.segDist + brakeDist < s_prof->sprintFrac * expDist) baseTarget = s_prof->fast;
+                else if (baseCmd > baseSpd) sprintOver = true;    /* slowing down: stay slow */
             }
             if (baseCmd < baseTarget) {
-                /* the explorer starts softly after every stop; the speedster ramps fast */
-                baseCmd += (mode == LFM_SPEEDSTER || baseCmd >= (float)LF_BASE_SPEED) ? LF_SPRINT_ACCEL : LF_ACCEL;
+                /* the explorer starts softly after every stop; route runs ramp fast */
+                baseCmd += (mode == LFM_SPEEDSTER || baseCmd >= baseSpd) ? LF_SPRINT_ACCEL : LF_ACCEL;
                 if (baseCmd > baseTarget) baseCmd = baseTarget;
             }
-            if (baseCmd > baseTarget) { baseCmd -= LF_DECEL; if (baseCmd < baseTarget) baseCmd = baseTarget; }
+            if (baseCmd > baseTarget) {
+                float over = baseCmd - baseTarget;
+                if (onR && s_prof->brakeMsPerPct > 0.0f && over >= LF_BRAKE_MIN_OVER) {
+                    /* coasting (PWM off = coast on this H-bridge) would carry the car into the
+                       turn: brake actively, then go on at the approach speed */
+                    brakeUntil = now + (uint32_t)(over * s_prof->brakeMsPerPct);
+                    if ((uint32_t)(brakeUntil - now) > LF_BRAKE_MAX_MS) brakeUntil = now + LF_BRAKE_MAX_MS;
+                    baseCmd = baseTarget;
+                } else {
+                    baseCmd -= LF_DECEL; if (baseCmd < baseTarget) baseCmd = baseTarget;
+                }
+            }
 
             int32_t aerr = (err < 0) ? -err : err;
             int32_t base = (int32_t)baseCmd - (LF_CURVE_SLOW * aerr) / 3500;
@@ -733,6 +820,10 @@ void LineFollow_Run(void)
                steering room above its base speed as the explorer has (explorer unchanged) */
             int32_t maxW = LF_MAX_SPEED;
             if (baseCmd > (float)LF_BASE_SPEED) maxW += (int32_t)(baseCmd - (float)LF_BASE_SPEED);
+            if ((int32_t)(now - brakeUntil) < 0) {
+                Motors_Brake(); l = r = 0;          /* end of a sprint: brake pulse */
+                continue;
+            }
             l = clamp16((int32_t)((float)base + corr), -maxW, maxW);
             r = clamp16((int32_t)((float)base - corr), -maxW, maxW);
             Motors_Set(l, r);
@@ -754,7 +845,9 @@ void LineFollow_Run(void)
                 int32_t dir = (lastPos < 0) ? -1 : 1;
                 why = "CURVE";
                 st = ST_TURN;
-                if (mode == LFM_SPEEDSTER && route.onRoute) quick_spin_start(&spin, dir, now, SPIN_FOR_CURVE);
+                if (mode == LFM_SPEEDSTER && route.onRoute)
+                    quick_spin_start(&spin, dir, now, SPIN_FOR_CURVE, s_prof->quickStopMs, s_prof->quickSpin,
+                                     s_prof->quickSettleMs);
                 else spin_start(&spin, dir, now, SPIN_FOR_CURVE);
                 (void)Course_Add(&s_rec, EV_CORNER, 0U, (dir < 0) ? 'L' : 'R', (uint32_t)(now - tSeg));
                 if (mode == LFM_SPEEDSTER) Route_Corner(&route, (dir < 0) ? 'L' : 'R', false);
@@ -774,7 +867,8 @@ void LineFollow_Run(void)
                     (void)Course_Add(&s_rec, EV_CORNER, 0U, rc, (uint32_t)(lostSince - tSeg));
                     Route_Corner(&route, rc, true);
                     why = (rc == 'L') ? "ROUTE CORNER LEFT" : "ROUTE CORNER RIGHT";
-                    st = ST_TURN; quick_spin_start(&spin, (rc == 'L') ? -1 : 1, now, SPIN_FOR_CURVE);
+                    st = ST_TURN; quick_spin_start(&spin, (rc == 'L') ? -1 : 1, now, SPIN_FOR_CURVE,
+                                                   s_prof->quickStopMs, s_prof->quickSpin, s_prof->quickSettleMs);
                 } else {
                     why = (dir < 0) ? "SPIN LEFT" : "SPIN RIGHT";
                     st = ST_TURN; spin_start(&spin, dir, now, SPIN_FOR_LOST);

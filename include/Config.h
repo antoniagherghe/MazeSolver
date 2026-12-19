@@ -194,6 +194,32 @@
 #define LF_QUICK_SPIN_SPEED   16    /* % (explorer 12; left x LF_SPIN_LEFT_GAIN). 14 took every
                                        turn cleanly on the mat; overshoots -> back to 14 */
 #define LF_QUICK_SETTLE_MS    80    /* brake on the new line, then follow */
+
+/* AGGRESSIVE (hold SW3 1 s) and AGGRESSIVER (hold SW3 2 s): the speedster's route following
+   with more speed. Same spin-in-place turns (with the slow-down when the line comes in), but
+   faster, and a faster approach. PWM off = COAST on this H-bridge, so a sprint ends with a
+   brake pulse (BRAKE_MS_PER_PCT x % over the approach speed, max LF_BRAKE_MAX_MS) instead of
+   coasting into the turn. Overshoots turns -> lower FAST / raise BRAKE / lower SPRINT_FRAC.
+   Line lost on straights at speed -> LF_KD.                                      [CALIBRATE] */
+#define LF_HOLD_AGGRESSIVE_MS     1000
+#define LF_HOLD_AGGRESSIVER_MS    2000
+#define LF_HOLD_RELEASE_MS        30    /* released this long = let go (debounce) */
+#define LF_BRAKE_MIN_OVER         8.0f  /* brake pulse only from this % over the approach speed */
+#define LF_BRAKE_MAX_MS           150
+#define LF_AGR_FAST_SPEED         55.0f
+#define LF_AGR_BASE_SPEED         22.0f
+#define LF_AGR_SPRINT_FRAC        0.65f
+#define LF_AGR_BRAKE_MS_PER_PCT   2.0f  /* 55 -> 22: 66 ms */
+#define LF_AGR_QUICK_STOP_MS      100
+#define LF_AGR_QUICK_SETTLE_MS    60
+#define LF_AGR_QUICK_SPIN_SPEED   20
+#define LF_AGX_FAST_SPEED         70.0f
+#define LF_AGX_BASE_SPEED         25.0f
+#define LF_AGX_SPRINT_FRAC        0.6f
+#define LF_AGX_BRAKE_MS_PER_PCT   2.5f  /* 70 -> 25: 112 ms */
+#define LF_AGX_QUICK_STOP_MS      90
+#define LF_AGX_QUICK_SETTLE_MS    50
+#define LF_AGX_QUICK_SPIN_SPEED   22
 /* A junction, or the line ending under the bar, only counts as the next route event after
    this part of the explorer's distance to it. Earlier = a wobble or the bar crossing a line
    at an angle: a junction is ignored (keep following), a lost line uses explorer rules.

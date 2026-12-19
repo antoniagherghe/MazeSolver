@@ -11,7 +11,7 @@ Then draw it:  python3 tools/course_map.py tools/course.txt -o map.html
 The course lives in the second-to-last 8 KB sector of the 2 MB flash (course_flash.c):
 slot 0 (+0) = the speedster route, slots 1..7 (+1024 each) = the last 7 runs (either kind),
 each with a run number. "#COURSE RAW" is the newest explorer run (what course_map.py draws);
-every stored run follows as "#COURSE RUN <number> <events> <explorer|speedster> <ms>"
+every stored run follows as "#COURSE RUN <number> <events> <explorer|speedster|aggressive|aggressiver> <ms>"
 (ms = total run time, 0 = not recorded: firmware before the speedster). Event lines: E <i> <kind> <turn> <exits> <segMs>
 <spinMs> (spinMs = how long the spin of that turn took to find the line, 0 = no spin).
 Uses LinkServer's flash dump, which halts the program for a moment.
@@ -24,8 +24,10 @@ ADDR = 0x200000 - 2 * 0x2000      # second-to-last sector
 SLOT, SLOTS = 1024, 8
 MAGIC, VERSION, MAX_EVENTS = 0x43525331, 2, 120
 HEAD = struct.Struct("<IHHHHHHI")  # magic, version, count, rawCount, deadLeft, seq, info, crc
-INFO_SPEEDSTER = 0x8000              # info: bit 15 = speedster run, bits 0-14 = time / 10 ms
-INFO_TIME_MASK = 0x7FFF
+INFO_SPEEDSTER = 0x8000              # info: bit 15 = a run on the stored route, else explorer
+INFO_TIME_MASK = 0x7FFF              # explorer: bits 0-14 = time / 10 ms
+INFO_ROUTE_TIME_MASK = 0x1FFF        # route run: bits 0-12 = time / 10 ms, bits 13-14 = level
+LEVELS = ("speedster", "aggressive", "aggressiver")
 EVENT = struct.Struct("<BBcBHH")   # type, exits, turn, reserved, segMs, spinMs
 KIND = {1: "J", 2: "C", 3: "D", 4: "F", 5: "X"}
 
@@ -50,8 +52,10 @@ def header(rec):
     magic, version, count, _, _, seq, info, crc = HEAD.unpack_from(rec)
     if magic != MAGIC or version != VERSION or count > MAX_EVENTS or crc != plan_crc(rec):
         return None
-    who = "speedster" if info & INFO_SPEEDSTER else "explorer"
-    return seq, count, who, (info & INFO_TIME_MASK) * 10
+    if info & INFO_SPEEDSTER:
+        who = LEVELS[min((info >> 13) & 3, 2)]
+        return seq, count, who, (info & INFO_ROUTE_TIME_MASK) * 10
+    return seq, count, "explorer", (info & INFO_TIME_MASK) * 10
 
 
 def decode(name, rec, run_info=False):
