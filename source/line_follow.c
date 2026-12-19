@@ -4,7 +4,8 @@
  *  - Line position: average of active sensors, -3500 (left) .. +3500 (right).
  *  - PID steering: P + I (clamped, reset when the line is lost) + D. Slower in curves.
  *  - Junction: a branch on the left (sensors 0-1) or right (6-7) while the centre still
- *    sees the line, or all sensors black. The car creeps forward LF_INCH_MS so the wheels
+ *    sees the line and the line was centred just before (not in a sharp curve), or all
+ *    sensors black. The car creeps forward LF_INCH_MS so the wheels
  *    are over the junction, remembering which branches it saw, then takes:
  *      LEFT if there was one, else STRAIGHT if the line goes on, else RIGHT, else U-turn.
  *    A 90-degree corner is a junction with one branch.
@@ -81,6 +82,7 @@ void LineFollow_Run(void)
     int16_t l = 0, r = 0;
     float integ = 0.0f;
     bool fresh = true;              /* first sample after (re)acquiring: no D kick */
+    float posAvg = 0.0f;            /* smoothed line position (~20 ms), for junction checks */
 
     uint8_t validMask = Sensors_ValidMask();
     uint8_t validCount = 0;
@@ -138,7 +140,7 @@ void LineFollow_Run(void)
 
         if (st == ST_ARMING && (uint32_t)(now - tState) >= LF_START_DELAY_MS) {
             st = ST_RUN; tSeen = now; prevErr = 0; integ = 0.0f; lastPos = 0; fresh = true;
-            juncCount = 0; allBlack = false;
+            juncCount = 0; allBlack = false; posAvg = 0.0f;
 #if DEBUG_PRINT
             PRINTF("GO\r\n");
 #endif
@@ -186,7 +188,9 @@ void LineFollow_Run(void)
             /* ---- junction detection ---- */
             bool jl = ((bits & leftEdge) != 0U) && ((bits & centerAll) != 0U);
             bool jr = ((bits & rightEdge) != 0U) && ((bits & centerCore) != 0U);
-            if (jl || jr || n == validCount) juncCount++; else juncCount = 0;
+            float offC = (posAvg < 0.0f) ? -posAvg : posAvg;
+            bool centred = offC <= (float)LF_JUNC_MAX_OFF;
+            if (((jl || jr) && centred) || n == validCount) juncCount++; else juncCount = 0;
             if (juncCount >= LF_JUNC_CONFIRM) {
                 st = ST_JUNCTION; tState = now;
                 seenLeft = false; seenRight = false;
@@ -214,7 +218,7 @@ void LineFollow_Run(void)
                 PRINTF("  -> %s (L=%d R=%d straight=%d)\r\n", why, seenLeft, seenRight, straight);
 #endif
                 if (turnDir == 0) {
-                    st = ST_RUN; tSeen = now; fresh = true; integ = 0.0f;
+                    st = ST_RUN; tSeen = now; fresh = true; integ = 0.0f; posAvg = 0.0f;
                 } else {
                     st = ST_TURN; tState = now; tClear = now;
                 }
@@ -244,7 +248,7 @@ void LineFollow_Run(void)
             }
             if ((bits & centerAll) != 0U) {
                 st = ST_RUN; tSeen = now; fresh = true; integ = 0.0f; juncCount = 0;
-                lastPos = pos;
+                lastPos = pos; posAvg = (float)pos;
 #if DEBUG_PRINT
                 PRINTF("  turn done S="); PrintBits(bits); PRINTF("\r\n");
 #endif
@@ -263,6 +267,11 @@ void LineFollow_Run(void)
 
         if ((n > 0U && n < validCount) || inGap) {
             if (!inGap) { tSeen = now; lastPos = pos; }
+            /* smoothed position, only from plain line readings (not junction patterns) */
+            {
+                bool edgeAndCentre = ((bits & (leftEdge | rightEdge)) != 0U) && ((bits & centerAll) != 0U);
+                if (!edgeAndCentre) posAvg += ((float)pos - posAvg) * 0.1f;
+            }
             err = pos;
             if (fresh) { prevErr = err; fresh = false; }
 

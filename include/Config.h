@@ -62,17 +62,20 @@
 #define LF_LOOP_MS            2     /* control period, 500 Hz */
 #define LF_BASE_SPEED         30    /* % on straights (25 did not move the car on the floor) */
 #define LF_MAX_SPEED          70    /* % clamp per wheel */
-#define LF_KP                 8.0f  /* % per 1000 units of position error */
+#define LF_KP                 11.0f  /* % per 1000 units of position error */
 #define LF_KI                 2.0f  /* % per 1000 units of (error x seconds) */
 #define LF_I_LIMIT            3000.0f /* clamp of the integral (error x seconds), anti-windup */
-#define LF_KD                 40.0f /* % per 1000 units of error change per loop */
+#define LF_KD                 50.0f /* % per 1000 units of error change per loop */
 /* Curves: slow down when the line is off-centre. At the edge (|pos| = 3500) the
    base speed drops by LF_CURVE_SLOW, never below LF_MIN_SPEED. */
 #define LF_CURVE_SLOW         14    /* % */
 #define LF_MIN_SPEED          20    /* % */
 /* Junctions (left priority): branch seen for LF_JUNC_CONFIRM loops -> creep straight
    LF_INCH_MS at LF_INCH_SPEED so the wheels are over the junction, then turn.   [CALIBRATE] */
-#define LF_JUNC_CONFIRM       3     /* loops (2 ms each) */
+#define LF_JUNC_CONFIRM       5     /* loops (2 ms each) */
+/* A junction only counts if the line was centred just before (smoothed |pos| below
+   this). In a sharp curve the line is off-centre, so a curve is not taken for a junction. */
+#define LF_JUNC_MAX_OFF       1300
 #define LF_INCH_SPEED         25    /* % */
 #define LF_INCH_MS            180   /* sensor bar -> wheels at LF_INCH_SPEED           [CALIBRATE] */
 /* Turns (junction, 90-degree corner, U-turn, lost line): spin in place. */
