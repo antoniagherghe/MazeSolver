@@ -4,6 +4,10 @@
 #include "fsl_ctimer.h"
 #include "fsl_gpio.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct {
     CTIMER_Type   *pwmPeripheral;
     ctimer_match_t periodChannel;

@@ -1,19 +1,101 @@
 #ifndef CONFIG_H
 #define CONFIG_H
 
-// Steering control coefficients
-#define STEERING_P_RIGHT      30U
-#define STEERING_P_LEFT       50U
+/* ==========================================================
+   APP MODE - pick what gets flashed
+   ========================================================== */
+#define APP_MODE_HWTEST       1   /* sensors + LED + button + motor check */
+#define APP_MODE_LINEFOLLOW   2   /* PD line follower */
+#define APP_MODE_MAZE         3   /* SW2 = try 1 (learn), SW3 = try 2 (fast) */
+#define APP_MODE_CALIB        4   /* guided sensor calibration, black line on white */
 
-// Physical steering limits
-#define STEERING_LIMIT_RIGHT  45
-#define STEERING_LIMIT_LEFT  -60
+#define APP_MODE              APP_MODE_CALIB
 
-// Steering angle offset
-#define STEERING_OFFSET      -13
+/* Debug prints go through semihosting (IDE Console, only while
+   debugging). They are slow, keep them rare. 0 = off. */
+#define DEBUG_PRINT           1
 
-// Wheel speeds
-#define SPEED_RIGHT           40
-#define SPEED_LEFT            -40
+/* ==========================================================
+   SENSORS (fill these in after the HW test)
+   ========================================================== */
+/* Which connector/row the line sensor bar is on:
+   0 = S00..S07, 1 = S10..S17 */
+#define SENSOR_ROW            1
+
+/* 1 if the GPIO reads 1 when the sensor sees the LINE,
+   0 if it reads 0 on the line. */
+#define SENSOR_LINE_IS_HIGH   1
+
+/* Sensor index 0 should be the LEFT-most sensor (looking in the
+   driving direction). If index 0 is on the right, set this to 1. */
+#define SENSOR_REVERSE_ORDER  0
+
+/* ==========================================================
+   MOTORS (fill these in after the HW test)
+   ========================================================== */
+/* Which H-bridge channel drives the LEFT wheel: 1 or 2
+   (channel 1 = PWM P0_25 / DIR P0_24, channel 2 = PWM P0_26 / DIR P0_27) */
+#define MOTOR_LEFT_CHANNEL    2
+
+/* Set to 1 if that wheel spins backwards on a positive speed. */
+#define MOTOR_LEFT_INVERT     1
+#define MOTOR_RIGHT_INVERT    0
+
+/* ==========================================================
+   HW TEST
+   ========================================================== */
+#define HWTEST_MOTOR_SPEED    30   /* % duty during the motor test */
+#define HWTEST_STEP_MS        1500
+
+/* ==========================================================
+   LINE FOLLOWER (start conservative, tune later)
+   ========================================================== */
+#define LF_LOOP_MS            2     /* control period, 500 Hz */
+#define LF_BASE_SPEED         25    /* % */
+#define LF_MAX_SPEED          60    /* % clamp per wheel */
+#define LF_KP                 8.0f  /* % per 1000 units of position error */
+#define LF_KD                 40.0f /* % per 1000 units of error change per loop */
+#define LF_SEARCH_SPEED       25    /* % pivot speed when the line is lost */
+#define LF_LOST_TIMEOUT_MS    600   /* stop if no line for this long */
+#define LF_START_DELAY_MS     1000  /* after pressing SW2 */
+#define LF_TELEMETRY_MS       200   /* print period when DEBUG_PRINT */
+
+/* ==========================================================
+   MAZE (line maze, may contain loops, finish = big black rectangle)
+   Sensor bits: 0 = left-most ... 7 = right-most (after SENSOR_* settings)
+   ========================================================== */
+/* --- try 1 (learning): slow and CONSTANT, segment time = distance --- */
+#define MZ_EXPLORE_SPEED      30    /* % */
+#define MZ_EXPLORE_KP         8.0f
+#define MZ_EXPLORE_KD         40.0f
+#define MZ_INCH_SPEED         22    /* % while checking a junction */
+#define MZ_INCH_MS            180   /* sensor bar -> axle over the junction, at INCH speed  [CALIBRATE] */
+#define MZ_GOAL_MS            120   /* all 8 sensors black this long while inching = finish [CALIBRATE] */
+#define MZ_DEADEND_MS         60    /* no line this long = dead end */
+#define MZ_TURN_SPEED         30    /* % spin speed */
+#define MZ_TURN_MIN_MS        120   /* ignore the line at the start of a spin (leave current line) */
+#define MZ_TURN_TIMEOUT_MS    2500  /* give up a spin after this */
+#define MZ_GOAL_BACKOUT_MS    350   /* reverse out of the finish before turning (after-goal exploring) */
+/* Correction added to every measured segment time so positions add up:
+   + time the bar is ahead of the axle, - acceleration loss.            [CALIBRATE] */
+#define MZ_SEG_CORR_MS        ((MZ_INCH_MS * MZ_INCH_SPEED) / MZ_EXPLORE_SPEED - 60)
+/* 1: after touching the finish in try 1, back out and check only the branches
+   that could give a shorter route, then return to the finish.
+   Use ONLY if the rules let try 1 continue after touching the finish. */
+#define MZ_EXPLORE_AFTER_GOAL 0
+#define MZ_SEG_NOISE          0.06f /* expected timing error per segment (for loop matching) */
+
+/* --- try 2 (fast replay) --- */
+#define MZ_FAST_SPEED         70    /* % on long straights */
+#define MZ_FAST_KP            6.0f
+#define MZ_FAST_KD            60.0f
+#define MZ_APPROACH_SPEED     35    /* % near a junction */
+#define MZ_SPRINT_FRAC        0.60f /* sprint this fraction of the predicted segment time */
+#define MZ_STRAIGHT_BLANK_MS  80    /* after driving straight through a junction, ignore sides */
+#define MZ_TURN_COST_MS       350   /* planning penalty per 90 deg turn (explore-time ms) */
+
+/* --- safety --- */
+#define MZ_RUN_TIMEOUT_MS     180000
+#define MZ_MAX_SEGMENT_MS     15000 /* no junction for this long = something is wrong, stop */
 
 #endif

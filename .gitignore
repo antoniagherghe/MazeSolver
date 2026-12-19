@@ -8,6 +8,17 @@ Release/
 *.hex
 *.map
 
+# MCUXpresso workspace / IDE state (when the repo folder is also the workspace)
+.metadata/
+.mcuxpressoide_packages_support/
+*_TAD_logs/
+
+# Local leftover copy of the project from the original ZIP (not part of the repo)
+/nxpcup-linefollower/
+
+# Host simulator binary
+/maze_sim
+
 # macOS / archive junk
 .DS_Store
 __MACOSX/

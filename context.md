@@ -31,20 +31,23 @@ Last updated: 2026-12-19, 15:20 (Europe/Bucharest)
   All 16 are configured as GPIO inputs with input buffer enabled (verified in `board/pin_mux.c`).
   Which group the real bar is wired to is **not confirmed yet**.
 
-## 3. Workspace on the user's Mac
-- Workspace folder: `/Users/ghergheluca/Downloads/nxpcup-linefollower/`
-- **The project the IDE builds is the NESTED folder:** `.../nxpcup-linefollower/nxpcup-linefollower/`
-  (the top-level copy is the unzipped original and is NOT used).
-- `tools/maze_sim.c` (workspace root, outside the project) = host simulator for the maze logic.
+## 3. Repository and workspace
+- GitHub repo: https://github.com/antoniagherghe/MazeSolver (private, shared with a teammate).
+  **The MCUXpresso project is at the repo root** (`source/`, `include/`, `board/`, ...), plus
+  `README.md`, `CLAUDE.md`, `build.sh`, `context.md`, `tools/maze_sim.c`.
+- This user's local clone / workspace: `/Users/ghergheluca/Downloads/nxpcup-linefollower/`.
+  It still contains an older nested copy `nxpcup-linefollower/` (git-ignored) that the IDE
+  had imported. Re-import the **root** folder as the project so the IDE builds the repo code.
 - IDE quirks found and handled:
   - The `.launch` file had a Windows path `Debug\nxpcup-linefollower.axf` -> fixed to `Debug/...`.
   - "Target mismatch MCXN947 vs MCXN947VDFT" dialog -> answer **Yes** (same chip).
   - Probe firmware update offered -> skipped so far.
-  - `PRINTF` goes through **semihosting** (Redlib semihost, `SDK_DEBUGCONSOLE=0`): output appears only in
+  - `PRINTF` goes through **semihosting** (`SDK_DEBUGCONSOLE=0`): output appears only in
     the IDE Console during a Debug session, and it is slow.
   - Flashing = Build, then Debug (Quickstart "Debug" or Run > Debug Last Launched), then Resume (F8).
+  - The user's git config had a typo `pull.rebase = falase` (fix: `git config --global pull.rebase false`).
 
-## 4. Firmware written (all in the nested project)
+## 4. Firmware written (repo root)
 Mode is chosen by `#define APP_MODE` in `include/Config.h`:
 | Mode | Value | What it does |
 |---|---|---|

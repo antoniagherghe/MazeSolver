@@ -5,7 +5,6 @@
 #include "fsl_debug_console.h"
 
 Hbridge g_hbridge;
-static uint32_t s_srcClockHz;
 
 void HbridgeInit(Hbridge *h,
 		 	 	 CTIMER_Type *pwmPeriph,
@@ -15,9 +14,6 @@ void HbridgeInit(Hbridge *h,
                  GPIO_Type *m1DirPort, uint32_t m1DirPin,
                  GPIO_Type *m2DirPort, uint32_t m2DirPin)
 {
-    ctimer_config_t config;
-
-    g_hbridge = *h;
     h->periodChannel    = periodCh;
     h->pwm1Channel      = pwm1Ch;
     h->pwm2Channel      = pwm2Ch;

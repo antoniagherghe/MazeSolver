@@ -2,80 +2,15 @@
 #include "fsl_debug_console.h"
 #include "board.h"
 #include "app.h"
-#include "fsl_pwm.h"
 #include "peripherals.h"
 #include "pin_mux.h"
 #include "hbridge.h"
-#include "fsl_common.h"
 #include "Config.h"
-#include "fsl_gpio.h"    // pentru GPIO_PinRead
-#include <stdint.h>
-#include <stdbool.h>
-
-
-#define DEBUG_LF 1
-
-/* ==========================================================
-   UTILITARE
-   ========================================================== */
-
-#ifndef SystemCoreClock
-extern uint32_t SystemCoreClock;
-#endif
-
-static inline void delay_us_blocking(uint32_t us)
-{
-    // Dacă SDK are funcție de delay, folosește-o pentru precizie:
-    SDK_DelayAtLeastUs(us, SystemCoreClock);
-}
-
-static inline void delay_ms_blocking(uint32_t ms)
-{
-    SDK_DelayAtLeastUs(ms * 1000U, SystemCoreClock);
-}
-
-/* ==========================================================
-   SENZORI — definește citirile S10…S17
-   ========================================================== */
-
-// Citește direct pinii declarați în pin_mux.h (BOARD_INITPINS_Sx_GPIO/_PIN)
-static inline uint8_t raw_S10(void) { return GPIO_PinRead(BOARD_INITPINS_S10_GPIO, BOARD_INITPINS_S10_GPIO_PIN); }
-static inline uint8_t raw_S11(void) { return GPIO_PinRead(BOARD_INITPINS_S11_GPIO, BOARD_INITPINS_S11_GPIO_PIN); }
-static inline uint8_t raw_S12(void) { return GPIO_PinRead(BOARD_INITPINS_S12_GPIO, BOARD_INITPINS_S12_GPIO_PIN); }
-static inline uint8_t raw_S13(void) { return GPIO_PinRead(BOARD_INITPINS_S13_GPIO, BOARD_INITPINS_S13_GPIO_PIN); }
-static inline uint8_t raw_S14(void) { return GPIO_PinRead(BOARD_INITPINS_S14_GPIO, BOARD_INITPINS_S14_GPIO_PIN); }
-static inline uint8_t raw_S15(void) { return GPIO_PinRead(BOARD_INITPINS_S15_GPIO, BOARD_INITPINS_S15_GPIO_PIN); }
-static inline uint8_t raw_S16(void) { return GPIO_PinRead(BOARD_INITPINS_S16_GPIO, BOARD_INITPINS_S16_GPIO_PIN); }
-static inline uint8_t raw_S17(void) { return GPIO_PinRead(BOARD_INITPINS_S17_GPIO, BOARD_INITPINS_S17_GPIO_PIN); }
-
-
-
-uint8_t read_sensors(){
-	uint8_t sensors = 0;
-	if (raw_S10()) sensors |= (1 << 0);
-	if (raw_S11()) sensors |= (1 << 1);
-	if (raw_S12()) sensors |= (1 << 2);
-	if (raw_S13()) sensors |= (1 << 3);
-	if (raw_S14()) sensors |= (1 << 4);
-	if (raw_S15()) sensors |= (1 << 5);
-	if (raw_S16()) sensors |= (1 << 6);
-	if (raw_S17()) sensors |= (1 << 7);
-
-	return sensors;
-}
-
-void binprintf(uint8_t v)
-{
-    uint8_t mask=1<<((sizeof(uint8_t)<<3)-1);
-    while(mask) {
-    	PRINTF("%d", (v&mask ? 1 : 0));
-        mask >>= 1;
-    }
-}
-
-/* ==========================================================
-   MAIN
-   ========================================================== */
+#include "board_io.h"
+#include "hw_test.h"
+#include "line_follow.h"
+#include "maze_run.h"
+#include "calib.h"
 
 int main(void)
 {
@@ -83,6 +18,8 @@ int main(void)
     BOARD_InitBootPins();
     BOARD_InitBootPeripherals();
 
+    /* Channel 1: PWM CTIMER0 MAT1 (P0_25), DIR P0_24
+       Channel 2: PWM CTIMER0 MAT2 (P0_26), DIR P0_27 */
     HbridgeInit(&g_hbridge,
                 CTIMER0_PERIPHERAL,
                 CTIMER0_PWM_PERIOD_CH,
@@ -90,32 +27,22 @@ int main(void)
                 CTIMER0_PWM_2_CHANNEL,
                 GPIO0, 24U,
                 GPIO0, 27U);
+    HbridgeSpeed(&g_hbridge, 0, 0);   /* peripherals start at 50 % duty: stop now */
 
-    // Warm-up mic pentru stabilizare
-    delay_ms_blocking(100);
+    BoardIO_Init();
+    DelayMs(100);
 
-#if DEBUG_LF
-    PRINTF("Line Follower start\r\n");
+#if APP_MODE == APP_MODE_HWTEST
+    HwTest_Run();
+#elif APP_MODE == APP_MODE_LINEFOLLOW
+    LineFollow_Run();
+#elif APP_MODE == APP_MODE_MAZE
+    MazeRun();
+#elif APP_MODE == APP_MODE_CALIB
+    Calib_Run();
+#else
+#error "Set APP_MODE in Config.h"
 #endif
 
-    int16_t speedL = 20;
-    int16_t speedR = 20;
-
-    while (1)
-    {
-    	//controlul motoarelor
-		HbridgeSpeed(&g_hbridge, speedL, speedR);
-
-		//franarea motoarelor
-//		HbridgeBrake(&g_hbridge);
-
-#if DEBUG_LF
-        PRINTF("S=");
-        binprintf(read_sensors());
-        PRINTF("\r\n");
-#endif
-
-        // ~200 Hz ciclu de control
-        delay_ms_blocking(5);
-    }
+    while (1) { }
 }
