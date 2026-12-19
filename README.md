@@ -134,6 +134,7 @@ source/calib.c       Sensor calibration mode
 source/course.c      Course memory: recording, dead-end removal (host-testable)
 source/course_flash.c  Stores the course plan in flash (ROM flash API, drivers/fsl_flash.*)
 source/spin_test.c   Spin / wheel-balance test mode
+tools/course_map.py  Draws the course try 1 recorded (car prints it at start-up when a debugger is connected)
 source/sensor_adc.c  Register-level LPADC readout of the sensor pins (ADC view)
 source/line_follow.c PD line follower
 source/maze_run.c    Maze runner: junction detection, turns, try 1 / try 2

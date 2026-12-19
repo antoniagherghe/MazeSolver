@@ -12,6 +12,7 @@
 #define EV_CORNER   2U   /* 90-degree corner: only one way */
 #define EV_DEAD     3U   /* dead end: U-turn */
 #define EV_FINISH   4U   /* finish rectangle */
+#define EV_STOP     5U   /* try 1 stopped before the finish (button / no line) */
 
 /* exits seen at a junction */
 #define EX_L        1U
@@ -44,8 +45,13 @@ uint16_t Course_Simplify(crs_plan_t *p);
 void     Course_Seal(crs_plan_t *p);         /* sets magic, version and CRC */
 bool     Course_IsValid(const crs_plan_t *p);
 
-/* flash storage (course_flash.c) */
-bool     Course_Save(const crs_plan_t *p);   /* erase + program + verify */
-bool     Course_Load(crs_plan_t *p);         /* true if a valid plan was found */
+/* flash storage (course_flash.c): two records in one sector,
+   raw = everything try 1 recorded (for the map), plan = route for try 2.
+   Pass NULL for a record that should be stored as empty. */
+bool     Course_Save(const crs_plan_t *raw, const crs_plan_t *plan);   /* erase + program + verify */
+void     Course_Load(crs_plan_t *raw, bool *rawOk, crs_plan_t *plan, bool *planOk);
+
+/* prints both records in a machine-readable form (for drawing the map) */
+void     Course_Dump(const crs_plan_t *raw, bool rawOk, const crs_plan_t *plan, bool planOk);
 
 #endif

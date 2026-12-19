@@ -8,14 +8,15 @@
 #include <string.h>
 
 #define CRS_SECTOR_FROM_END   2U
-#define CRS_IMAGE_BYTES       1024U      /* multiple of the 128-byte flash page */
+#define CRS_SLOT_BYTES        1024U      /* one record, multiple of the 128-byte flash page */
+#define CRS_IMAGE_BYTES       (2U * CRS_SLOT_BYTES)   /* raw record + plan */
 
 static flash_config_t s_flash;
 static bool s_init;
 static uint32_t s_addr, s_sector;
 static uint32_t s_buf[CRS_IMAGE_BYTES / 4U];
 
-typedef char crs_size_check[(sizeof(crs_plan_t) <= CRS_IMAGE_BYTES) ? 1 : -1];
+typedef char crs_size_check[(sizeof(crs_plan_t) <= CRS_SLOT_BYTES) ? 1 : -1];
 
 static bool flash_setup(void)
 {
@@ -55,11 +56,12 @@ static void flash_caches_clear(void)
     }
 }
 
-bool Course_Save(const crs_plan_t *p)
+bool Course_Save(const crs_plan_t *raw, const crs_plan_t *plan)
 {
     if (!flash_setup()) return false;
     memset(s_buf, 0xFF, sizeof(s_buf));
-    memcpy(s_buf, p, sizeof(*p));
+    if (raw)  memcpy((uint8_t *)s_buf, raw, sizeof(*raw));
+    if (plan) memcpy((uint8_t *)s_buf + CRS_SLOT_BYTES, plan, sizeof(*plan));
 
     uint32_t primask = __get_PRIMASK();
     __disable_irq();
@@ -69,16 +71,21 @@ bool Course_Save(const crs_plan_t *p)
     if (primask == 0U) __enable_irq();
     if (st != kStatus_Success) return false;
 
-    crs_plan_t check;
-    memcpy(&check, (const void *)s_addr, sizeof(check));
-    return Course_IsValid(&check) && memcmp(&check, p, sizeof(check)) == 0;
+    return memcmp((const void *)s_addr, s_buf, CRS_IMAGE_BYTES) == 0;
 }
 
-bool Course_Load(crs_plan_t *p)
+static bool load_slot(uint32_t addr, crs_plan_t *p)
 {
-    if (!flash_setup()) return false;
-    /* an erased sector reads as 0xFF; a never-written one may fault on ECC, so check first */
-    if (FLASH_VerifyErase(&s_flash, s_addr, CRS_IMAGE_BYTES) == kStatus_Success) return false;
-    memcpy(p, (const void *)s_addr, sizeof(*p));
+    /* an erased area reads as 0xFF; a never-written one may fault on ECC, so check first */
+    if (FLASH_VerifyErase(&s_flash, addr, CRS_SLOT_BYTES) == kStatus_Success) return false;
+    memcpy(p, (const void *)addr, sizeof(*p));
     return Course_IsValid(p);
+}
+
+void Course_Load(crs_plan_t *raw, bool *rawOk, crs_plan_t *plan, bool *planOk)
+{
+    *rawOk = false; *planOk = false;
+    if (!flash_setup()) return;
+    *rawOk  = load_slot(s_addr, raw);
+    *planOk = load_slot(s_addr + CRS_SLOT_BYTES, plan);
 }

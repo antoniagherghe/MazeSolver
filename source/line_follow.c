@@ -27,7 +27,7 @@
 #include "fsl_debug_console.h"
 #include "course.h"
 
-typedef enum { ST_IDLE, ST_ARMING, ST_RUN, ST_JUNCTION, ST_TURN, ST_DONE } lf_state_t;
+typedef enum { ST_IDLE, ST_ARMING, ST_RUN, ST_JUNCTION, ST_TURN, ST_SCAN, ST_DONE } lf_state_t;
 
 #define LEFT_EDGE   0x03U   /* positions 0-1 (line order, 0 = left) */
 #define RIGHT_EDGE  0xC0U   /* positions 6-7 */
@@ -84,6 +84,28 @@ typedef enum { LFM_LEARN, LFM_REPLAY } lf_mode_t;
 static crs_plan_t s_rec;        /* try 1 recording */
 static crs_plan_t s_plan;       /* plan for try 2 (from flash or from the last try 1) */
 static bool s_planValid;
+static crs_plan_t s_raw;        /* everything the last try 1 recorded (for the map) */
+static bool s_rawValid;
+
+/* a debugger is connected (semihosting output can be read) */
+static bool debugger_attached(void)
+{
+#ifdef LF_HOST_SIM
+    return false;                                               /* PC simulation */
+#else
+    return ((*(volatile uint32_t *)0xE000EDF0UL) & 1U) != 0U;   /* DHCSR.C_DEBUGEN */
+#endif
+}
+
+/* try 1 ended without reaching the finish: keep what was recorded, for the map */
+static void learn_save_partial(uint32_t segMs)
+{
+    (void)Course_Add(&s_rec, EV_STOP, 0U, 'S', segMs);
+    s_raw = s_rec;
+    Course_Seal(&s_raw);
+    s_rawValid = true;
+    (void)Course_Save(&s_raw, s_planValid ? &s_plan : NULL);
+}
 
 static uint8_t popcount3(uint8_t m) { return (uint8_t)(((m >> 0) & 1U) + ((m >> 1) & 1U) + ((m >> 2) & 1U)); }
 
@@ -142,6 +164,8 @@ void LineFollow_Run(void)
     int32_t turnDir = 0;            /* -1 left, +1 right */
     bool turnArc = false;           /* true: arc (inner wheel stopped), false: spin in place */
     uint8_t spinPhase = 0U;         /* spin: 0 stop, 1 spin, 2 settle */
+    uint8_t scanPhase = 0U;         /* scan: 0 stop, 1 left, 2 right, 3 back, 5 settle */
+    uint32_t scanStart = 0;
     const char *why = "";
 
     /* course memory */
@@ -153,7 +177,8 @@ void LineFollow_Run(void)
     bool saveOk = false;
     char choice = 'S';
 
-    s_planValid = Course_Load(&s_plan);
+    Course_Load(&s_raw, &s_rawValid, &s_plan, &s_planValid);
+    if (debugger_attached()) Course_Dump(&s_raw, s_rawValid, &s_plan, s_planValid);
 
     uint8_t idleLast = 0xA5U;
     uint32_t tIdle = 0;
@@ -196,7 +221,9 @@ void LineFollow_Run(void)
 #endif
                 }
             } else {
+                bool wasRunning = (st != ST_ARMING);
                 st = ST_IDLE; stop_motors();
+                if (mode == LFM_LEARN && wasRunning) learn_save_partial(now - tSeg);
 #if DEBUG_PRINT
                 PRINTF("STOP (button)\r\n");
 #endif
@@ -205,7 +232,7 @@ void LineFollow_Run(void)
 
         /* LED: off idle, fast blink arming, on running, slow blink turning;
            after try 1: slow blink = course saved, fast blink = save failed */
-        uint32_t ledPeriod = (st == ST_ARMING) ? 80U : (st == ST_TURN) ? 300U : 0U;
+        uint32_t ledPeriod = (st == ST_ARMING) ? 80U : (st == ST_TURN || st == ST_SCAN) ? 300U : 0U;
         if (st == ST_DONE && mode == LFM_LEARN) ledPeriod = saveOk ? 500U : 100U;
         if (ledPeriod) {
             if ((uint32_t)(now - tLed) >= ledPeriod) { tLed = now; LedRed_Toggle(); }
@@ -253,11 +280,14 @@ void LineFollow_Run(void)
                 st = ST_DONE; stop_motors();
                 if (mode == LFM_LEARN) {
                     Course_Add(&s_rec, EV_FINISH, 0U, 'S', (uint32_t)(tAllBlack - tSeg));
+                    s_raw = s_rec;                    /* full recording, for the map */
+                    Course_Seal(&s_raw);
+                    s_rawValid = true;
                     Course_Simplify(&s_rec);
                     Course_Seal(&s_rec);
                     s_plan = s_rec;
                     s_planValid = true;               /* usable now even if flash fails */
-                    saveOk = Course_Save(&s_rec);
+                    saveOk = Course_Save(&s_raw, &s_plan);
                 }
 #if DEBUG_PRINT
                 PRINTF("FINISH\r\n");
@@ -357,6 +387,58 @@ void LineFollow_Run(void)
             continue;
         }
 
+        if (st == ST_SCAN) {
+            /* unsure where the line went: stop, look a little left, then right, then back to
+               the middle. Any sensor seeing the line -> stop and follow it again.
+               Nothing found -> it really is a dead end -> U-turn. */
+            uint32_t tp = now - tState;
+            if (scanPhase >= 1U && scanPhase <= 3U && n > 0U && n < validCount) {
+                Motors_Brake();
+                scanPhase = 5U; tState = now;
+#if DEBUG_PRINT
+                PRINTF("  scan found the line S="); PrintBits(bits); PRINTF("\r\n");
+#endif
+                continue;
+            }
+            switch (scanPhase) {
+            case 0U:   /* stop */
+                if (tp < LF_SPIN_BRAKE_MS) Motors_Brake(); else Motors_Stop();
+                l = r = 0;
+                if (tp >= LF_SCAN_STOP_MS) { scanPhase = 1U; tState = now; }
+                break;
+            case 1U:   /* look left */
+                l = -LF_SCAN_SPEED; r = LF_SCAN_SPEED; Motors_Set(l, r);
+                if (tp >= LF_SCAN_SIDE_MS) { scanPhase = 2U; tState = now; }
+                break;
+            case 2U:   /* look right (twice as far: through the middle to the other side) */
+                l = LF_SCAN_SPEED; r = -LF_SCAN_SPEED; Motors_Set(l, r);
+                if (tp >= 2U * LF_SCAN_SIDE_MS) { scanPhase = 3U; tState = now; }
+                break;
+            case 3U:   /* back to the middle */
+                l = -LF_SCAN_SPEED; r = LF_SCAN_SPEED; Motors_Set(l, r);
+                if (tp >= LF_SCAN_SIDE_MS) {
+                    /* nothing found: dead end */
+                    Motors_Brake();
+                    turnDir = LF_UTURN_DIR; turnArc = false; why = "DEADEND";
+                    if (mode == LFM_LEARN) (void)Course_Add(&s_rec, EV_DEAD, 0U, 'B', (uint32_t)(scanStart - tSeg));
+                    st = ST_TURN; tState = now; spinPhase = 0U;
+#if DEBUG_PRINT
+                    PRINTF("  scan found nothing -> DEADEND\r\n");
+#endif
+                }
+                break;
+            default:   /* 5: found it, settle, then follow */
+                if (tp < LF_SPIN_BRAKE_MS) Motors_Brake(); else Motors_Stop();
+                l = r = 0;
+                if (tp >= LF_SCAN_SETTLE_MS) {
+                    st = ST_RUN; tSeen = now; fresh = true; integ = 0.0f; juncCount = 0;
+                    if (n > 0U) { lastPos = pos; posAvg = (float)pos; }
+                }
+                break;
+            }
+            continue;
+        }
+
         if (st == ST_TURN && turnArc) {
             /* junction turn: smooth arc around the inner wheel, handed to the PID as soon as
                the new line reaches the 2nd sensor on the turn side */
@@ -366,6 +448,7 @@ void LineFollow_Run(void)
 
             if ((uint32_t)(now - tState) > LF_TURN_TIMEOUT_MS) {
                 st = ST_IDLE; stop_motors();
+                if (mode == LFM_LEARN) learn_save_partial(now - tSeg);
 #if DEBUG_PRINT
                 PRINTF("STOP (turn found no line)\r\n");
 #endif
@@ -405,6 +488,7 @@ void LineFollow_Run(void)
                 Motors_Set(l, r);
                 if (tp > LF_TURN_TIMEOUT_MS) {
                     st = ST_IDLE; stop_motors();
+                    if (mode == LFM_LEARN) learn_save_partial(now - tSeg);
 #if DEBUG_PRINT
                     PRINTF("STOP (spin found no line)\r\n");
 #endif
@@ -504,8 +588,12 @@ void LineFollow_Run(void)
                 if (mode == LFM_LEARN) (void)Course_Add(&s_rec, EV_CORNER, 0U, (turnDir < 0) ? 'L' : 'R', (uint32_t)(now - tSeg));
                 else if (planIdx < s_plan.count && s_plan.ev[planIdx].type == EV_CORNER) planIdx++;
             } else {
-                turnDir = LF_UTURN_DIR; why = "DEADEND";
-                if (mode == LFM_LEARN) (void)Course_Add(&s_rec, EV_DEAD, 0U, 'B', (uint32_t)(now - tSeg));
+                /* lost near the middle: not sure yet if it is a dead end -> look around */
+                st = ST_SCAN; tState = now; scanPhase = 0U; scanStart = now;
+#if DEBUG_PRINT
+                PRINTF("LOST lastPos=%d -> SCAN\r\n", (int)lastPos);
+#endif
+                continue;
             }
 #if DEBUG_PRINT
             PRINTF("LOST lastPos=%d -> %s\r\n", (int)lastPos, why);

@@ -71,8 +71,8 @@
    Sensors 2-3 are ignored, so the bar centre (0) is next to a blind spot. 1000 = between
    the working sensors 4 and 5: a centred wide line covers both and reads exactly 1000. */
 #define LF_TARGET_POS         1000
-#define LF_BASE_SPEED         22    /* % on straights: slow and steady for now (was 30) */
-#define LF_MAX_SPEED          40    /* % clamp per wheel: no hard steering jerks (was 70) */
+#define LF_BASE_SPEED         18    /* % on straights: slow and steady for now */
+#define LF_MAX_SPEED          35    /* % clamp per wheel: no hard steering jerks */
 #define LF_KP                 11.0f  /* % per 1000 units of position error */
 #define LF_KI                 2.0f  /* % per 1000 units of (error x seconds) */
 #define LF_I_LIMIT            3000.0f /* clamp of the integral (error x seconds), anti-windup */
@@ -80,22 +80,22 @@
 #define LF_D_WINDOW           10    /* D is measured over this many loops (20 ms): smooth steps */
 /* Curves: slow down when the line is off-centre. At the edge (|pos| = 3500) the
    base speed drops by LF_CURVE_SLOW, never below LF_MIN_SPEED. */
-#define LF_CURVE_SLOW         6     /* % (was 14) */
-#define LF_MIN_SPEED          16    /* % (was 20) */
+#define LF_CURVE_SLOW         4     /* % */
+#define LF_MIN_SPEED          14    /* % */
 /* Junctions (left priority): branch seen for LF_JUNC_CONFIRM loops -> keep driving
    straight LF_INCH_MS (noting the branches), then turn.                            [CALIBRATE] */
 #define LF_JUNC_CONFIRM       8     /* loops (2 ms each): 16 ms, filters noise (was 5) */
 /* A junction only counts if the line was centred just before (smoothed distance from
    LF_TARGET_POS below this), so a wobble is not taken for a junction. */
 #define LF_JUNC_MAX_OFF       1300
-#define LF_INCH_SPEED         18    /* % creeping across a junction: slower than driving (was 30) */
+#define LF_INCH_SPEED         16    /* % creeping across a junction */
 /* How long to drive on after the junction is seen before starting the arc.
    Turn starts too early (cuts the corner, line found late) -> raise.
    Turn starts too late (overshoots, wide turn) -> lower.                        [CALIBRATE] */
-#define LF_INCH_MS            160   /* longer, because the creep is slower (was 120 at speed 30) */
+#define LF_INCH_MS            180   /* longer, because the creep is slower */
 /* Left/right turn: arc with the inner wheel at LF_ARC_INNER and the outer at LF_ARC_OUTER.
    Inner 0 = pivot around the inner wheel. A small negative inner gives a tighter turn. */
-#define LF_ARC_OUTER          30    /* % slow, controlled 90-degree turn (was 45) */
+#define LF_ARC_OUTER          26    /* % slow, controlled 90-degree turn */
 #define LF_ARC_INNER          0     /* % */
 /* U-turn and lost-line recovery: slow, stable spin in place.
    Stop first (no momentum), spin with both wheels, stop on the line, settle, go on. */
@@ -115,6 +115,13 @@
 /* The line must be missing this long before the car reacts (dead end / lost line).
    Shorter dropouts (sensor noise, tape seams, a wobble) are ignored. */
 #define LF_LOST_CONFIRM_MS    80
+/* Line lost near the middle: look around before deciding it is a dead end.
+   Stop, turn left LF_SCAN_SIDE_MS, right 2x, back to the middle; any sensor that sees the
+   line ends the scan and the car follows it again. */
+#define LF_SCAN_SPEED         13    /* % spin speed while looking around */
+#define LF_SCAN_SIDE_MS       350   /* how far to look to each side (time at LF_SCAN_SPEED)  [CALIBRATE] */
+#define LF_SCAN_STOP_MS       400   /* stop completely before looking */
+#define LF_SCAN_SETTLE_MS     300   /* after finding the line, stand still this long */
 
 /* Finish: the end of the track is a big black rectangle. All sensors black for
    this long = finish, the car stops. A crossing line passes much faster. [CALIBRATE] */
@@ -124,7 +131,7 @@
    COURSE MEMORY: SW2 = try 1 (learn, left priority, records the course and saves the
    shortest route to flash), SW3 = try 2 (replay the route, faster on straights).
    ========================================================== */
-#define LF_FAST_SPEED         22    /* % on straights in try 2: same as LF_BASE_SPEED for now (no sprint) [CALIBRATE] */
+#define LF_FAST_SPEED         18    /* % on straights in try 2: same as LF_BASE_SPEED for now (no sprint) [CALIBRATE] */
 #define LF_SPRINT_FRAC        0.6f  /* sprint this part of a known segment, then slow   [CALIBRATE] */
 #define LF_ACCEL              0.15f /* % per loop (2 ms): 0 -> 45 in 0.6 s */
 #define LF_DECEL              0.25f /* % per loop: 45 -> 30 in 0.12 s */

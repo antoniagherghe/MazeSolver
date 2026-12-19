@@ -1,6 +1,7 @@
 /* Course memory, pure logic (no hardware): recording, dead-end removal, CRC. */
 #include "course.h"
 #include <string.h>
+#include "fsl_debug_console.h"
 
 #define CRS_MAGIC    0x43525331UL   /* "CRS1" */
 #define CRS_VERSION  1U
@@ -104,4 +105,26 @@ bool Course_IsValid(const crs_plan_t *p)
 {
     return p->magic == CRS_MAGIC && p->version == CRS_VERSION &&
            p->count <= CRS_MAX_EVENTS && p->crc == plan_crc(p);
+}
+
+static void dump_one(const char *name, const crs_plan_t *p, bool ok)
+{
+    if (!ok) { PRINTF("#COURSE %s none\r\n", name); return; }
+    PRINTF("#COURSE %s %u\r\n", name, p->count);
+    for (uint16_t i = 0; i < p->count; i++) {
+        const crs_event_t *e = &p->ev[i];
+        PRINTF("E %u %c %c %c%c%c %u\r\n", i,
+               e->type == EV_JUNC ? 'J' : e->type == EV_CORNER ? 'C' : e->type == EV_DEAD ? 'D' : e->type == EV_STOP ? 'X' : 'F',
+               e->turn,
+               (e->exits & EX_L) ? 'L' : '-', (e->exits & EX_S) ? 'S' : '-', (e->exits & EX_R) ? 'R' : '-',
+               e->segMs);
+    }
+}
+
+void Course_Dump(const crs_plan_t *raw, bool rawOk, const crs_plan_t *plan, bool planOk)
+{
+    PRINTF("\r\n#COURSE BEGIN\r\n");
+    dump_one("RAW", raw, rawOk);
+    dump_one("PLAN", plan, planOk);
+    PRINTF("#COURSE END\r\n");
 }
