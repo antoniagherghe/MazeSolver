@@ -52,7 +52,7 @@ re-import the root folder as the IDE project; not done yet.)
 ## Code map (main parts)
 - `source/line_follow.c`: state machine IDLE/ARMING/RUN/JUNCTION/TURN/SCAN/DONE. RUN = PID +
   junction detection; JUNCTION = creep and note exits, decide (left priority, or the plan in
-  try 2); TURN = arc (junction turns) or stop + slow spin (U-turn, lost line); SCAN = look left
+  try 2); TURN = stop, spin in place toward the side until the line is under sensors 4-5, settle (every turn: junction, corner, U-turn, lost line); SCAN = look left
   and right before calling a dead end.
 - `source/course.c` (pure, host-testable): event recording, `Course_Simplify` (dead-end
   removal), CRC, dump. `source/course_flash.c`: raw recording + plan in flash.

@@ -92,20 +92,28 @@
    moment. No junction checks for this long after a turn (try 1 on the mat saw 3 false
    junctions 36-96 ms after real turns). */
 #define LF_TURN_BLANK_MS      500
-#define LF_INCH_SPEED         16    /* % creeping across a junction */
-/* How long to drive on after the junction is seen before starting the arc.
-   Turn starts too early (cuts the corner, line found late) -> raise.
-   Turn starts too late (overshoots, wide turn) -> lower.                        [CALIBRATE] */
+#define LF_INCH_SPEED         16    /* % creeping across a junction (steered by the PID on sensors 4-5) */
+/* How long to drive on after the junction is seen before stopping to spin. The spin is in
+   place, so the wheel axle should end up on the crossing line.
+   The spin stops short of 90 degrees and the car drives onto the new line at an angle
+   (the axle was still before the junction) -> raise.
+   The spin goes past 90 degrees (the axle was already past the junction) -> lower. [CALIBRATE] */
 #define LF_INCH_MS            180   /* longer, because the creep is slower */
-/* Left/right turn: arc with the inner wheel at LF_ARC_INNER and the outer at LF_ARC_OUTER.
-   Inner 0 = pivot around the inner wheel. A small negative inner gives a tighter turn. */
-#define LF_ARC_OUTER          26    /* % slow, controlled 90-degree turn */
-#define LF_ARC_INNER          0     /* % */
-/* U-turn and lost-line recovery: slow, stable spin in place.
-   Stop first (no momentum), spin with both wheels, stop on the line, settle, go on. */
+/* Every turn (left/right at a junction or corner, U-turn, line lost at the edge) is the same
+   move, with no fixed angle: stop, spin in place toward that side until the line is under
+   the middle of the bar (sensors 4-5), stop, then follow it forward with the PID.
+   Spin left drives both wheels in their weak direction: MOTOR_WEAK_GAIN compensates. */
 #define LF_SPIN_BRAKE_MS      80    /* brake this long, then coast ... */
 #define LF_SPIN_STOP_MS       500   /* ... until the car has fully stopped (was 300) */
-#define LF_SPIN_SPEED         13    /* % per wheel (one forward, one back); slow = stable (was 15) */
+#define LF_SPIN_SPEED         13    /* % per wheel (one forward, one back); slow = stable (was 15) [CALIBRATE] */
+/* Once the new line shows on the leading side of the bar (sensors 0-1 turning left, 6-7
+   turning right) the spin slows to this, so it stops with the line in the middle.
+   Stalls before the line is centred -> raise; overshoots past sensors 4-5 -> lower.  [CALIBRATE] */
+#define LF_SPIN_SLOW_SPEED    11    /* % */
+/* The spin first has to leave the line it stands on (a crossroads: the straight line is
+   under the bar). The centre must see white this long before a line counts as the new one,
+   so a 2 ms noise blip does not end the turn on the old line. */
+#define LF_TURN_LEAVE_MS      40
 #define LF_UTURN_DIR          1     /* U-turn direction: 1 = right (best in the spin test), -1 = left */
 #define LF_SPIN_RAMP_MS       400   /* start at half speed, reach LF_SPIN_SPEED after this (was 200) */
 #define LF_SPIN_SETTLE_MS     400   /* stand still on the line before following again (was 200) */
@@ -137,7 +145,9 @@
    ========================================================== */
 #define LF_FAST_SPEED         18    /* % on straights in try 2: same as LF_BASE_SPEED for now (no sprint) [CALIBRATE] */
 #define LF_SPRINT_FRAC        0.6f  /* sprint this part of a known segment, then slow   [CALIBRATE] */
-#define LF_ACCEL              0.15f /* % per loop (2 ms): 0 -> 45 in 0.6 s */
+/* Soft start: after every stop the base speed ramps from LF_MIN_SPEED to LF_BASE_SPEED
+   (14 -> 18 in ~0.27 s). Also the sprint ramp in try 2. */
+#define LF_ACCEL              0.03f /* % per loop (2 ms) */
 #define LF_DECEL              0.25f /* % per loop: 45 -> 30 in 0.12 s */
 #define LF_STRAIGHT_BLANK_MS  200   /* after driving straight through a known junction, ignore it */
 /* 1: try 2 drives straight through junctions the plan says to pass, without creeping.

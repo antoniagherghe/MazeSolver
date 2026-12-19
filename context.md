@@ -1,6 +1,6 @@
 # Context handoff: NXP Cup line follower (FRDM-MCXN947)
 
-Last updated: 2026-12-19, 21:20 (Europe/Bucharest). See also `AGENTS.md` (how to work on
+Last updated: 2026-12-19, 22:30 (Europe/Bucharest). See also `AGENTS.md` (how to work on
 this repo) and `README.md` (modes, pins, files).
 
 ## 1. Goal
@@ -38,10 +38,15 @@ owner wants slow, steady and controlled first.
 
 ## 3. Firmware state (`APP_MODE_LINEFOLLOW`, `include/Config.h`)
 - PID on the line position (P 11, I 2 with clamp, D 50 averaged over 20 ms), aim 1000.
-- Very slow, steady settings: straights 18 %, creep across junctions 16 % for 180 ms, 90-degree
-  turns as an arc (inner wheel 0, outer 26 %) handed to the PID when the new line reaches the
-  2nd sensor on that side; U-turn = stop, slow spin right (13 %), stop with the line under
-  the middle, settle.
+- Very slow, steady settings: straights 18 % (soft start from 14 % after every stop), creep
+  across junctions 16 % for 180 ms, steered by the PID on sensors 4-5 only. While a branch
+  shows next to the line the PID also steers on the centre sensors only.
+- **Turns have no fixed angle** (owner's request, feat/spin-turns): every turn (junction left/
+  right, corner, dead end, line lost at the edge) = stop, spin in place toward that side
+  (13 %) until the line is under sensors 4-5, stop, settle, follow it forward. The spin must
+  first leave the line it stands on (centre white for `LF_TURN_LEAVE_MS`, 40 ms) and slows to
+  `LF_SPIN_SLOW_SPEED` (11 %) once the new line shows on the leading side of the bar. U-turns
+  spin right (`LF_UTURN_DIR`, steadier in the spin test). The old arc turn is gone.
 - Junctions (left priority): branch = any of sensors 0-1 (left) or sensor 7 (right) while the
   centre sees the line, the smoothed line position was centred, confirmed 16 ms, and not
   within `LF_TURN_BLANK_MS` (500 ms) after a turn. Creep, note exits, then L > S > R > U-turn.
@@ -76,7 +81,10 @@ owner wants slow, steady and controlled first.
   **NOT yet tested on the mat, NOT yet flashed.**
 
 ## 5. Next steps
-1. Flash 8cea844+, run try 1 again, read the recording, draw the map, compare with the mat.
+1. Flash feat/spin-turns, run try 1, read the recording, draw the map, compare with the mat.
+   Watch the spin turns: spin left at 13 % / 11 % may stall (both wheels weak direction) ->
+   raise `LF_SPIN_SPEED` / `LF_SPIN_SLOW_SPEED`; turn short of / past 90 degrees -> tune
+   `LF_INCH_MS` (see Config.h).
 2. If try 1 is clean: try 2 (SW3). Then tune `LF_INCH_MS` (arc starts too early / late),
    `LF_SCAN_SIDE_MS`, spin speed (13 may stall).
 3. Later: raise speeds, enable `LF_FAST_SPEED` sprint and `LF_REPLAY_STRAIGHT_THROUGH`.
