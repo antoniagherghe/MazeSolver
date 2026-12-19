@@ -130,6 +130,10 @@
 /* The line must be missing this long before the car reacts (dead end / lost line).
    Shorter dropouts (sensor noise, tape seams, a wobble) are ignored. */
 #define LF_LOST_CONFIRM_MS    80
+/* Line ended near the middle: before the spin, back up (at LF_BACKUP_SPEED) about as far as
+   the car drove during LF_LOST_CONFIRM_MS, or until the line is under the bar again, so the
+   spin in place reaches the line even when the car arrived a little crooked. */
+#define LF_LOST_BACK_MAX_MS   250
 /* Line lost near the middle (the line ended under the bar): spin left until a line is found.
    The spin time says what it was, in units of the time a 90-degree left spin takes
    (learned from the junction left turns, LF_SPIN_90_MS until the first one):
@@ -171,6 +175,8 @@
    ========================================================== */
 /* Sprint speed. Wobbles / leaves the line on straights -> lower (or raise LF_KD). [CALIBRATE] */
 #define LF_FAST_SPEED         40    /* % (try 1 drives at LF_BASE_SPEED = 18) */
+#define LF_FAST_SPEED_FIRST   30    /* % until the speed model is calibrated (first junction of
+                                       the first try 2; later runs load it from flash) */
 #define LF_FAST_MAX_SPEED     60    /* % wheel clamp while sprinting (room for steering) */
 #define LF_SPRINT_ACCEL       0.12f /* % per loop: 18 -> 40 in 0.37 s (wheel slip -> lower) */
 /* End of a sprint: brake when the estimated distance left to the next turn is
@@ -184,7 +190,12 @@
 #define LF_SLOW_SETTLE_MS     150   /* after that the car counts as slow again */
 #define LF_R2_APPROACH_SPEED  22    /* % before turn junctions (try 1: 18) */
 #define LF_R2_INCH_SPEED      22    /* % creep in try 2; the creep time is scaled to the same distance */
-/* Straight-through junctions (route says S): no stop, no creep. */
+/* Straight-through junctions (route says S): no stop, no creep. A junction only counts as
+   that S junction if it has a branch on a side where try 1 saw one; an S junction not seen
+   by LF_MISS_FRAC x its distance + LF_MISS_UNITS was missed (skipped, so the car does not
+   go straight at the next turn).                                                   */
+#define LF_MISS_FRAC          1.3f
+#define LF_MISS_UNITS         200
 #define LF_PASS_MIN_FRAC      0.5f  /* a junction pattern counts as the S junction after this part of its distance */
 #define LF_PASS_BLANK_UNITS   150   /* then ignore junction patterns for this distance (~6 cm) */
 /* Distance model above LF_BASE_SPEED: units/ms = 1 + K * (speed - BASE) / BASE (K = 1:
@@ -201,7 +212,20 @@
    Overshoots the new line -> lower the speeds; starts crooked -> raise the stop.  [CALIBRATE] */
 #define LF_R2_SPIN_SPEED      16    /* % */
 #define LF_R2_SPIN_SLOW_SPEED 12    /* % once the new line shows on the leading side */
-#define LF_R2_SPIN_STOP_MS    120
+#define LF_R2_SPIN_STOP_MS    180   /* was 120: wheels still rolling when the spin reversed them */
 #define LF_R2_SPIN_SETTLE_MS  80
+
+
+/* ==========================================================
+   MOTOR SMOOTHING AND WHEEL TRIM (both tries)
+   ========================================================== */
+/* A wheel speeds up (or starts after reversing) at most this fast; slowing down is
+   immediate. Removes the gear crack of instant reversals. Turns feel sluggish -> raise. */
+#define LF_SLEW_PCT_PER_MS    1.5f  /* 0 -> 30 % in 20 ms */
+/* The two motors are not equally fast: the steering a centred straight still needs is
+   learned as a fixed trim (saved with the path, refined in every run). */
+#define LF_TRIM_RATE          0.0015f /* per loop: ~1.3 s time constant */
+#define LF_TRIM_MAX           8.0f    /* % */
+#define LF_TRIM_MAX_ERR       600     /* learn only with the line this close to the aim */
 
 #endif
