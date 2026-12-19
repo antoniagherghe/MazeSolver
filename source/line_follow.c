@@ -2,6 +2,7 @@
  *  - Press SW2 to start (LED blinks fast during the start delay), press again to stop.
  *  - Line position: average of active sensors, -3500 (left) .. +3500 (right).
  *  - PID steering: P + I (clamped, reset when the line is lost) + D.
+ *  - Finish: all sensors black for LF_FINISH_MS -> stop (LED stays on). SW2 starts again.
  *  - Slows down in curves (LF_CURVE_SLOW, LF_MIN_SPEED).
  *  - Line lost: spin in place toward the side it was last seen until a sensor sees it.
  *    Lost at the edge (|pos| >= LF_CORNER_POS) = 90-degree corner / abrupt curve,
@@ -17,7 +18,7 @@
 #include "Config.h"
 #include "fsl_debug_console.h"
 
-typedef enum { ST_IDLE, ST_ARMING, ST_RUN, ST_LOST } lf_state_t;
+typedef enum { ST_IDLE, ST_ARMING, ST_RUN, ST_LOST, ST_DONE } lf_state_t;
 
 static int16_t clamp16(int32_t v, int16_t lo, int16_t hi)
 {
@@ -68,6 +69,8 @@ void LineFollow_Run(void)
     float integ = 0.0f;
     bool corner = false;
     bool fresh = true;     /* first sample after start or after the line was lost */
+    uint32_t tAllBlack = 0;
+    bool allBlack = false;
     int16_t l = 0, r = 0;
     int32_t lastPos = 0;
     uint8_t validCount = 0, validMask = Sensors_ValidMask();
@@ -91,7 +94,7 @@ void LineFollow_Run(void)
         bool btn = Sw2_WasPressed();
 
         if (btn) {
-            if (st == ST_IDLE) {
+            if (st == ST_IDLE || st == ST_DONE) {
                 st = ST_ARMING; tState = now;
             } else {
                 st = ST_IDLE; Motors_Brake(); DelayMs(200); Motors_Stop();
@@ -106,11 +109,12 @@ void LineFollow_Run(void)
         if (ledPeriod) {
             if ((uint32_t)(now - tLed) >= ledPeriod) { tLed = now; LedRed_Toggle(); }
         } else {
-            LedRed_Set(st == ST_RUN);
+            LedRed_Set(st == ST_RUN || st == ST_DONE);
         }
 
         if (st == ST_ARMING && (uint32_t)(now - tState) >= LF_START_DELAY_MS) {
             st = ST_RUN; tSeen = now; prevErr = 0; integ = 0.0f; lastPos = 0; fresh = true;
+            allBlack = false;
 #if DEBUG_PRINT
             PRINTF("GO\r\n");
 #endif
@@ -148,6 +152,8 @@ void LineFollow_Run(void)
             if (d <= gapReach) { pos = gapCenter; inGap = true; }
         }
 
+        if (n != validCount) allBlack = false;
+
         if ((n > 0U && n < validCount) || inGap) {
             /* normal tracking */
             st = ST_RUN;
@@ -179,8 +185,16 @@ void LineFollow_Run(void)
             r = clamp16((int32_t)((float)base - corr), -LF_MAX_SPEED, LF_MAX_SPEED);
             Motors_Set(l, r);
         } else if (n == validCount) {
-            /* all sensors on: crossing / start-finish marker -> go straight */
+            /* all sensors black: a crossing (short) or the finish rectangle (long) */
             tSeen = now;
+            if (!allBlack) { allBlack = true; tAllBlack = now; }
+            if ((uint32_t)(now - tAllBlack) >= LF_FINISH_MS) {
+                st = ST_DONE; Motors_Brake(); DelayMs(200); Motors_Stop();
+#if DEBUG_PRINT
+                PRINTF("FINISH\r\n");
+#endif
+                continue;
+            }
             l = r = LF_BASE_SPEED;
             Motors_Set(l, r);
         } else {

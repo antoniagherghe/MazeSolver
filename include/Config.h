@@ -76,6 +76,9 @@
 #define LF_CORNER_POS         2500
 #define LF_CORNER_SPEED       32    /* % spin speed (one wheel forward, one back) */
 #define LF_LOST_TIMEOUT_MS    3000  /* stop if no line for this long (a 180-degree spin fits) */
+/* Finish: the end of the track is a big black rectangle. All sensors black for
+   this long = finish, the car stops. A crossing line passes much faster. [CALIBRATE] */
+#define LF_FINISH_MS          80
 #define LF_START_DELAY_MS     1000  /* after pressing SW2 */
 #define LF_TELEMETRY_MS       200   /* print period when DEBUG_PRINT */
 
