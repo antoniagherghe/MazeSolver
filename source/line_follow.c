@@ -8,7 +8,9 @@
  *    sensors black. The car creeps forward LF_INCH_MS so the wheels
  *    are over the junction, remembering which branches it saw, then takes:
  *      LEFT if there was one, else STRAIGHT if the line goes on, else RIGHT, else U-turn.
- *    A 90-degree corner is a junction with one branch.
+ *    A 90-degree corner is a junction with one branch. Left/right turns are a smooth arc
+ *    (inner wheel stopped) that hands over to the PID as soon as the new line reaches the
+ *    2nd sensor on that side; U-turns spin in place.
  *  - Finish: all sensors black for LF_FINISH_MS (also while creeping) -> stop, LED on.
  *  - Line lost while running: lost at the edge = abrupt curve, spin toward it;
  *    lost near the centre = dead end, U-turn (spin left until the line is found).
@@ -78,11 +80,14 @@ void LineFollow_Run(void)
 {
     lf_state_t st = ST_IDLE;
     uint32_t tLoop = 0, tState = 0, tSeen = 0, tPrint = 0, tLed = 0;
-    int32_t err = 0, prevErr = 0, lastPos = 0;
+    int32_t err = 0, lastPos = 0;
     int16_t l = 0, r = 0;
     float integ = 0.0f;
     bool fresh = true;              /* first sample after (re)acquiring: no D kick */
     float posAvg = 0.0f;            /* smoothed line position (~20 ms), for junction checks */
+    int32_t errHist[LF_D_WINDOW];   /* past errors: D over LF_D_WINDOW loops, smoother with digital sensors */
+    uint8_t errIdx = 0;
+    for (uint8_t i = 0; i < LF_D_WINDOW; i++) errHist[i] = 0;
 
     uint8_t validMask = Sensors_ValidMask();
     uint8_t validCount = 0;
@@ -91,6 +96,10 @@ void LineFollow_Run(void)
     const uint8_t rightEdge  = (uint8_t)(RIGHT_EDGE & validMask);
     const uint8_t centerAll  = (uint8_t)(CENTER_ALL & validMask);
     const uint8_t centerCore = (uint8_t)((CENTER_CORE & validMask) ? (CENTER_CORE & validMask) : centerAll);
+    /* a turn ends when the new line reaches the 2nd sensor on the turn side; the PID then
+       finishes the turn smoothly. The old line moves to the other side, so it never counts. */
+    const uint8_t catchLeft  = (uint8_t)((0x02U & validMask) ? 0x02U : (0x01U & validMask));
+    const uint8_t catchRight = (uint8_t)((0x40U & validMask) ? 0x40U : (0x80U & validMask));
     int32_t gapCenter = 0, gapReach = 0;
     bool hasGap = gap_info(&gapCenter, &gapReach);
 
@@ -100,8 +109,7 @@ void LineFollow_Run(void)
     bool allBlack = false;
     uint32_t tAllBlack = 0;
     int32_t turnDir = 0;            /* -1 left, +1 right */
-    bool turnNeedClear = false;     /* first leave the current line */
-    uint32_t tClear = 0;
+    bool turnArc = false;           /* true: arc (inner wheel stopped), false: spin in place */
     const char *why = "";
 
     uint8_t idleLast = 0xA5U;
@@ -139,7 +147,7 @@ void LineFollow_Run(void)
         }
 
         if (st == ST_ARMING && (uint32_t)(now - tState) >= LF_START_DELAY_MS) {
-            st = ST_RUN; tSeen = now; prevErr = 0; integ = 0.0f; lastPos = 0; fresh = true;
+            st = ST_RUN; tSeen = now; integ = 0.0f; lastPos = 0; fresh = true;
             juncCount = 0; allBlack = false; posAvg = 0.0f;
 #if DEBUG_PRINT
             PRINTF("GO\r\n");
@@ -210,27 +218,31 @@ void LineFollow_Run(void)
             Motors_Set(l, r);
             if ((uint32_t)(now - tState) >= LF_INCH_MS) {
                 bool straight = (bits & centerAll) != 0U;
-                if (seenLeft)       { turnDir = -1; turnNeedClear = true;  why = "LEFT"; }
-                else if (straight)  { turnDir = 0;                          why = "STRAIGHT"; }
-                else if (seenRight) { turnDir = 1;  turnNeedClear = true;  why = "RIGHT"; }
-                else                { turnDir = -1; turnNeedClear = false; why = "UTURN"; }
+                if (seenLeft)       { turnDir = -1; turnArc = true;  why = "LEFT"; }
+                else if (straight)  { turnDir = 0;                     why = "STRAIGHT"; }
+                else if (seenRight) { turnDir = 1;  turnArc = true;  why = "RIGHT"; }
+                else                { turnDir = -1; turnArc = false; why = "UTURN"; }
 #if DEBUG_PRINT
                 PRINTF("  -> %s (L=%d R=%d straight=%d)\r\n", why, seenLeft, seenRight, straight);
 #endif
                 if (turnDir == 0) {
                     st = ST_RUN; tSeen = now; fresh = true; integ = 0.0f; posAvg = 0.0f;
                 } else {
-                    st = ST_TURN; tState = now; tClear = now;
+                    st = ST_TURN; tState = now;
                 }
             }
             continue;
         }
 
         if (st == ST_TURN) {
-            /* spin in place; optionally first leave the current line, then stop when the
-               new line is near the centre of the bar */
-            if (turnDir < 0) { l = -LF_TURN_SPEED; r = LF_TURN_SPEED; }
-            else             { l = LF_TURN_SPEED;  r = -LF_TURN_SPEED; }
+            /* junction turn: smooth arc around the inner wheel; U-turn / lost line: spin */
+            if (turnArc) {
+                if (turnDir < 0) { l = LF_ARC_INNER; r = LF_ARC_OUTER; }
+                else             { l = LF_ARC_OUTER; r = LF_ARC_INNER; }
+            } else {
+                if (turnDir < 0) { l = -LF_TURN_SPEED; r = LF_TURN_SPEED; }
+                else             { l = LF_TURN_SPEED;  r = -LF_TURN_SPEED; }
+            }
             Motors_Set(l, r);
 
             if ((uint32_t)(now - tState) > LF_TURN_TIMEOUT_MS) {
@@ -240,13 +252,8 @@ void LineFollow_Run(void)
 #endif
                 continue;
             }
-            if (turnNeedClear) {
-                if ((bits & centerAll) != 0U) tClear = now;
-                if ((uint32_t)(now - tClear) >= LF_TURN_CLEAR_MS &&
-                    (uint32_t)(now - tState) >= LF_TURN_MIN_MS) turnNeedClear = false;
-                continue;
-            }
-            if ((bits & centerAll) != 0U) {
+            if ((uint32_t)(now - tState) < LF_TURN_MIN_MS) continue;
+            if ((bits & ((turnDir < 0) ? catchLeft : catchRight)) != 0U) {
                 st = ST_RUN; tSeen = now; fresh = true; integ = 0.0f; juncCount = 0;
                 lastPos = pos; posAvg = (float)pos;
 #if DEBUG_PRINT
@@ -273,7 +280,13 @@ void LineFollow_Run(void)
                 if (!edgeAndCentre) posAvg += ((float)pos - posAvg) * 0.1f;
             }
             err = pos;
-            if (fresh) { prevErr = err; fresh = false; }
+            if (fresh) {
+                fresh = false;
+                for (uint8_t i = 0; i < LF_D_WINDOW; i++) errHist[i] = err;
+            }
+            int32_t oldErr = errHist[errIdx];          /* error LF_D_WINDOW loops ago */
+            errHist[errIdx] = err;
+            errIdx = (uint8_t)((errIdx + 1U) % LF_D_WINDOW);
 
             integ += (float)err * ((float)LF_LOOP_MS / 1000.0f);
             if (integ >  LF_I_LIMIT) integ =  LF_I_LIMIT;
@@ -281,8 +294,7 @@ void LineFollow_Run(void)
 
             float corr = LF_KP * (float)err / 1000.0f
                        + LF_KI * integ / 1000.0f
-                       + LF_KD * (float)(err - prevErr) / 1000.0f;
-            prevErr = err;
+                       + LF_KD * (float)(err - oldErr) / (1000.0f * (float)LF_D_WINDOW);
 
             int32_t aerr = (err < 0) ? -err : err;
             int32_t base = LF_BASE_SPEED - (LF_CURVE_SLOW * aerr) / 3500;
@@ -300,7 +312,7 @@ void LineFollow_Run(void)
             /* line lost: at the edge = abrupt curve, spin toward it;
                near the centre = dead end, U-turn to the left */
             integ = 0.0f; fresh = true;
-            st = ST_TURN; tState = now; tClear = now; turnNeedClear = false;
+            st = ST_TURN; tState = now; turnArc = false;
             if (lastPos >= LF_CORNER_POS || lastPos <= -LF_CORNER_POS) {
                 turnDir = (lastPos < 0) ? -1 : 1; why = "CURVE";
             } else {

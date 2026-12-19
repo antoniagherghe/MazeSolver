@@ -65,23 +65,30 @@
 #define LF_KP                 11.0f  /* % per 1000 units of position error */
 #define LF_KI                 2.0f  /* % per 1000 units of (error x seconds) */
 #define LF_I_LIMIT            3000.0f /* clamp of the integral (error x seconds), anti-windup */
-#define LF_KD                 50.0f /* % per 1000 units of error change per loop */
+#define LF_KD                 50.0f /* % per 1000 units of error change per loop (averaged) */
+#define LF_D_WINDOW           10    /* D is measured over this many loops (20 ms): smooth steps */
 /* Curves: slow down when the line is off-centre. At the edge (|pos| = 3500) the
    base speed drops by LF_CURVE_SLOW, never below LF_MIN_SPEED. */
 #define LF_CURVE_SLOW         14    /* % */
 #define LF_MIN_SPEED          20    /* % */
-/* Junctions (left priority): branch seen for LF_JUNC_CONFIRM loops -> creep straight
-   LF_INCH_MS at LF_INCH_SPEED so the wheels are over the junction, then turn.   [CALIBRATE] */
+/* Junctions (left priority): branch seen for LF_JUNC_CONFIRM loops -> keep driving
+   straight LF_INCH_MS (noting the branches), then turn.                            [CALIBRATE] */
 #define LF_JUNC_CONFIRM       5     /* loops (2 ms each) */
 /* A junction only counts if the line was centred just before (smoothed |pos| below
-   this). In a sharp curve the line is off-centre, so a curve is not taken for a junction. */
+   this), so a wobble is not taken for a junction. */
 #define LF_JUNC_MAX_OFF       1300
-#define LF_INCH_SPEED         25    /* % */
-#define LF_INCH_MS            180   /* sensor bar -> wheels at LF_INCH_SPEED           [CALIBRATE] */
-/* Turns (junction, 90-degree corner, U-turn, lost line): spin in place. */
+#define LF_INCH_SPEED         30    /* % straight across the junction (same as LF_BASE_SPEED: no slow-down) */
+/* How long to drive on after the junction is seen before starting the arc.
+   Turn starts too early (cuts the corner, line found late) -> raise.
+   Turn starts too late (overshoots, wide turn) -> lower.                        [CALIBRATE] */
+#define LF_INCH_MS            120
+/* Left/right turn: arc with the inner wheel at LF_ARC_INNER and the outer at LF_ARC_OUTER.
+   Inner 0 = pivot around the inner wheel. A small negative inner gives a tighter turn. */
+#define LF_ARC_OUTER          45    /* % */
+#define LF_ARC_INNER          0     /* % */
+/* U-turn and lost-line recovery: spin in place. */
 #define LF_TURN_SPEED         32    /* % (one wheel forward, one back) */
-#define LF_TURN_MIN_MS        150   /* junction turns: spin at least this long before looking */
-#define LF_TURN_CLEAR_MS      40    /* ... and until the centre saw no line for this long */
+#define LF_TURN_MIN_MS        80    /* turn at least this long before looking for the new line */
 #define LF_TURN_TIMEOUT_MS    3000  /* stop if no line found (a U-turn fits) */
 /* Line lost while running: lost at the edge (|pos| >= LF_CORNER_POS) = abrupt curve,
    spin toward it; lost near the centre = dead end, U-turn. */
