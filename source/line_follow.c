@@ -1,7 +1,11 @@
 /* PD line follower for 8 digital sensors.
  *  - Press SW2 to start (LED blinks fast during the start delay), press again to stop.
  *  - Line position: average of active sensors, -3500 (left) .. +3500 (right).
- *  - Line lost: pivot toward the side it was last seen; stop after LF_LOST_TIMEOUT_MS.
+ *  - PID steering: P + I (clamped, reset when the line is lost) + D.
+ *  - Slows down in curves (LF_CURVE_SLOW, LF_MIN_SPEED).
+ *  - Line lost after it was at the edge (|pos| >= LF_CORNER_POS) = 90-degree corner:
+ *    spin in place toward that side until a sensor sees it. Lost near the centre: arc
+ *    toward the side it was last seen. Stop after LF_LOST_TIMEOUT_MS.
  *  - Ignored sensors (SENSOR_IGNORE_RAW) leave a gap: if the line vanishes right after it was
  *    seen next to the gap, it is assumed to be inside the gap.
  *  - While idle, prints the sensors and the line position (negative = left) when they change,
@@ -60,6 +64,9 @@ void LineFollow_Run(void)
     lf_state_t st = ST_IDLE;
     uint32_t tLoop = 0, tState = 0, tSeen = 0, tPrint = 0, tLed = 0;
     int32_t err = 0, prevErr = 0, lastSide = 0;
+    float integ = 0.0f;
+    bool corner = false;
+    bool fresh = true;     /* first sample after start or after the line was lost */
     int16_t l = 0, r = 0;
     int32_t lastPos = 0;
     uint8_t validCount = 0, validMask = Sensors_ValidMask();
@@ -68,6 +75,7 @@ void LineFollow_Run(void)
     bool hasGap = gap_info(&gapCenter, &gapReach);
     uint8_t idleLast = 0xA5U;
     uint32_t tIdle = 0;
+    (void)idleLast; (void)tIdle;   /* only used with DEBUG_PRINT */
 
     Motors_Stop();
 #if DEBUG_PRINT
@@ -101,7 +109,7 @@ void LineFollow_Run(void)
         }
 
         if (st == ST_ARMING && (uint32_t)(now - tState) >= LF_START_DELAY_MS) {
-            st = ST_RUN; tSeen = now; prevErr = 0;
+            st = ST_RUN; tSeen = now; prevErr = 0; integ = 0.0f; lastPos = 0; fresh = true;
 #if DEBUG_PRINT
             PRINTF("GO\r\n");
 #endif
@@ -147,13 +155,27 @@ void LineFollow_Run(void)
             if (!inGap) lastPos = pos;
             if (err < -500) lastSide = -1; else if (err > 500) lastSide = 1;
 
+            corner = false;
+            if (fresh) { prevErr = err; fresh = false; }   /* no D kick on (re)acquire */
+
+            /* integral with anti-windup */
+            integ += (float)err * ((float)LF_LOOP_MS / 1000.0f);
+            if (integ >  LF_I_LIMIT) integ =  LF_I_LIMIT;
+            if (integ < -LF_I_LIMIT) integ = -LF_I_LIMIT;
+
             float corr = LF_KP * (float)err / 1000.0f
+                       + LF_KI * integ / 1000.0f
                        + LF_KD * (float)(err - prevErr) / 1000.0f;
             prevErr = err;
 
+            /* slower in curves */
+            int32_t aerr = (err < 0) ? -err : err;
+            int32_t base = LF_BASE_SPEED - (LF_CURVE_SLOW * aerr) / 3500;
+            if (base < LF_MIN_SPEED) base = LF_MIN_SPEED;
+
             /* line to the right (err > 0) -> speed up left wheel */
-            l = clamp16((int32_t)(LF_BASE_SPEED + corr), -LF_MAX_SPEED, LF_MAX_SPEED);
-            r = clamp16((int32_t)(LF_BASE_SPEED - corr), -LF_MAX_SPEED, LF_MAX_SPEED);
+            l = clamp16((int32_t)((float)base + corr), -LF_MAX_SPEED, LF_MAX_SPEED);
+            r = clamp16((int32_t)((float)base - corr), -LF_MAX_SPEED, LF_MAX_SPEED);
             Motors_Set(l, r);
         } else if (n == validCount) {
             /* all sensors on: crossing / start-finish marker -> go straight */
@@ -170,8 +192,19 @@ void LineFollow_Run(void)
 #endif
                 continue;
             }
-            if (lastSide >= 0) { l = LF_SEARCH_SPEED;  r = -LF_SEARCH_SPEED; }
-            else               { l = -LF_SEARCH_SPEED; r = LF_SEARCH_SPEED;  }
+            integ = 0.0f;
+            fresh = true;
+            /* corner if the line left over the edge */
+            corner = (lastPos >= LF_CORNER_POS) || (lastPos <= -LF_CORNER_POS);
+            if (corner) {
+                /* 90-degree corner: spin in place toward the line */
+                if (lastSide >= 0) { l = LF_CORNER_SPEED;  r = -LF_CORNER_SPEED; }
+                else               { l = -LF_CORNER_SPEED; r = LF_CORNER_SPEED;  }
+            } else {
+                /* lost near the centre: arc toward the side it was last seen */
+                if (lastSide >= 0) { l = LF_SEARCH_SPEED; r = 0; }
+                else               { l = 0;               r = LF_SEARCH_SPEED; }
+            }
             Motors_Set(l, r);
         }
 
@@ -179,7 +212,7 @@ void LineFollow_Run(void)
         if ((uint32_t)(now - tPrint) >= LF_TELEMETRY_MS) {
             tPrint = now;
             PRINTF("S="); PrintBits(bits);
-            PRINTF(" pos=%5d L=%4d R=%4d %s\r\n", (int)pos, l, r, st == ST_LOST ? "LOST" : inGap ? "GAP" : "");
+            PRINTF(" pos=%5d L=%4d R=%4d %s\r\n", (int)pos, l, r, st == ST_LOST ? (corner ? "CORNER" : "LOST") : inGap ? "GAP" : "");
         }
 #else
         (void)tPrint;
