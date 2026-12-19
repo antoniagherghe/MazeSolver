@@ -24,7 +24,10 @@ MAGIC, VERSION = 0x474F4C52, 1
 NO_POS = 0x7FFF
 
 TYPES = {1: "sample", 2: "GO", 3: "JUNCTION", 4: "DECIDE", 5: "SPIN", 6: "ARMED", 7: "SPIN DONE",
-         8: "LOST", 9: "GAP", 10: "FINISH", 11: "STOP (SW2)", 12: "TIMEOUT (turn found no line)"}
+         8: "LOST", 9: "GAP", 10: "FINISH", 11: "STOP (SW2)", 12: "TIMEOUT (turn found no line)",
+         13: "raw"}
+RAW = 13
+SWEEP_PAUSE_MS = 200      # no sensor on for this long = between two sweeps
 CHOICES = {1: "LEFT", 2: "STRAIGHT", 3: "RIGHT", 4: "U-TURN"}
 WHYS = {1: "LEFT", 2: "RIGHT", 3: "U-TURN", 4: "MISSED LEFT", 5: "MISSED RIGHT",
         6: "EDGE LEFT", 7: "EDGE RIGHT", 8: "DEADEND"}
@@ -100,6 +103,131 @@ def describe(rec, valid):
     return name
 
 
+def raw_intervals(recs, end_ms):
+    """per pin: list of (on, off) times in ms"""
+    out, since, prev = [[] for _ in range(8)], [None] * 8, 0
+    for t, typ, bits, *_ in recs:
+        if typ != RAW:
+            continue
+        for i in range(8):
+            on = (bits >> i) & 1
+            if on and since[i] is None:
+                since[i] = t
+            elif not on and since[i] is not None:
+                out[i].append((since[i], t))
+                since[i] = None
+        prev = t
+    for i in range(8):
+        if since[i] is not None:
+            out[i].append((since[i], max(end_ms, prev)))
+    return out
+
+
+def split_sweeps(iv, working):
+    """groups of time where at least one working pin sees the line"""
+    spans = sorted((a, b) for i in working for a, b in iv[i])
+    sweeps = []
+    for a, b in spans:
+        if sweeps and a - sweeps[-1][1] < SWEEP_PAUSE_MS:
+            sweeps[-1][1] = max(sweeps[-1][1], b)
+        else:
+            sweeps.append([a, b])
+    return sweeps
+
+
+def centres(iv, working, sweep):
+    """time-weighted middle of each pin's black time inside one sweep"""
+    c = {}
+    for i in working:
+        parts = [(max(a, sweep[0]), min(b, sweep[1])) for a, b in iv[i] if b > sweep[0] and a < sweep[1]]
+        w = sum(b - a for a, b in parts)
+        if w > 0:
+            c[i] = sum((a + b) / 2 * (b - a) for a, b in parts) / w
+    return c
+
+
+def best_order(working, sweeps_c):
+    """order of the working pins that agrees with the most sweeps, left (first) to right"""
+    import itertools
+    best, best_score = None, -1
+    pairs = {}
+    for c in sweeps_c:
+        for a in c:
+            for b in c:
+                if a != b and c[a] < c[b]:
+                    pairs[(a, b)] = pairs.get((a, b), 0) + 1
+    for perm in itertools.permutations(working):
+        score = sum(pairs.get((perm[x], perm[y]), 0)
+                    for x in range(len(perm)) for y in range(x + 1, len(perm)))
+        if score > best_score:
+            best, best_score = perm, score
+    total = sum(pairs.values())
+    return list(best), (best_score / total if total else 0.0)
+
+
+def place_slots(order, sweeps_c, n_missing):
+    """spread the unused positions: a step between two neighbours that takes about twice
+    as long as a normal step hides one position, three times two positions"""
+    ratios = []
+    for k in range(len(order) - 1):
+        r = []
+        for c in sweeps_c:
+            steps = [c[order[j + 1]] - c[order[j]] for j in range(len(order) - 1)
+                     if order[j] in c and order[j + 1] in c]
+            if order[k] in c and order[k + 1] in c and steps:
+                med = sorted(steps)[len(steps) // 2]
+                if med > 0:
+                    r.append((c[order[k + 1]] - c[order[k]]) / med)
+        ratios.append(sum(r) / len(r) if r else 1.0)
+    gaps = [0] * len(ratios)
+    for _ in range(n_missing):              # biggest remaining excess first
+        k = max(range(len(ratios)), key=lambda j: ratios[j] - 1 - gaps[j], default=None)
+        if k is None or ratios[k] - 1 - gaps[k] < 0.5:
+            break
+        gaps[k] += 1
+    slots = [order[0]]
+    for k, g in enumerate(gaps):
+        slots += [-1] * g + [order[k + 1]]
+    return slots, ratios, n_missing - sum(gaps)
+
+
+def sweep_report(head, recs):
+    end = head["run_ms"]
+    raw = [r for r in recs if r[1] == RAW]
+    print("SENSOR SWEEP, %.1f s, %d changes\n" % (end / 1000, len(raw)))
+    iv = raw_intervals(recs, end)
+    on_ms = [sum(b - a for a, b in iv[i]) for i in range(8)]
+    short = [sum(1 for a, b in iv[i] if b - a < 5) for i in range(8)]
+    stuck = [i for i in range(8) if on_ms[i] > 0.9 * end]
+    dead = [i for i in range(8) if on_ms[i] == 0]
+    working = [i for i in range(8) if i not in stuck and i not in dead]
+    for i in range(8):
+        state = "ALWAYS BLACK (stuck)" if i in stuck else "NEVER black (dead)" if i in dead else "ok"
+        print("  pin %d: black %5.1f%% of the time, %3d blips < 5 ms  %s" % (
+            i, 100.0 * on_ms[i] / max(end, 1), short[i], state))
+    sweeps = split_sweeps(iv, working)
+    sweeps_c = [c for c in (centres(iv, working, s) for s in sweeps) if len(c) >= 3]
+    print("\n%d sweeps found (%d crossed 3+ sensors)" % (len(sweeps), len(sweeps_c)))
+    if len(working) < 2 or not sweeps_c:
+        print("Not enough to work out the order: slide the line under the whole bar, slowly.")
+        return
+    order, agree = best_order(working, sweeps_c)
+    print("Order of the working pins, LEFT to RIGHT: %s  (%.0f%% of pin pairs agree)" % (
+        " ".join("S%d" % i for i in order), 100 * agree))
+    if agree < 0.8:
+        print("  !! sweeps disagree: slide the line always from LEFT to RIGHT, slowly and straight")
+    slots, ratios, left_over = place_slots(order, sweeps_c, 8 - len(working))
+    print("Time between neighbours (1.0 = normal step, 2.0 = one unused position between):")
+    print("  " + "  ".join("S%d-S%d %.1f" % (order[k], order[k + 1], r) for k, r in enumerate(ratios)))
+    if left_over:
+        print("  %d unused position(s) not found between sensors: assumed at the RIGHT end "
+              "(S17 is confirmed left-most); check this" % left_over)
+        slots += [-1] * left_over
+    slots = slots[:8]
+    print("\nPaste into include/Config.h:\n#define SENSOR_MAP            { %s }" %
+          ", ".join(str(x) for x in slots))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--file", help="decode this dump instead of reading the board")
@@ -121,6 +249,9 @@ def main():
             f.write(data)
     head, recs = parse(data)
     valid = head["valid"]
+    if any(r[1] == RAW for r in recs):
+        sweep_report(head, recs)
+        return
 
     print("Run %d since power-on, %.1f s, %d records%s" % (
         head["runs"], head["run_ms"] / 1000, len(recs),

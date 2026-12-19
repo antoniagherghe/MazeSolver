@@ -123,6 +123,15 @@ python3 tools/runlog.py --csv run.csv --save run.bin
 It needs LinkServer (`/Applications/LinkServer_25.6.131`). Press **SW1 (RESET)** after
 reading or flashing from the terminal, since LinkServer leaves the core halted.
 
+### 8. Measure the sensor order (SW3 sweep)
+
+`SENSOR_MAP` in `Config.h` says which pin sits at each position of the bar, left to right.
+To measure it: in `LINEFOLLOW` mode, with the car still on white, press **SW3** (LED blinks
+slowly). Slide a line (a strip of paper with a marker line, or black tape) under the bar
+from the car's **left** to its **right**, slowly and straight, 4-5 times, lifting it between
+sweeps. Press **SW3** again: 3 quick blinks = saved. Then `python3 tools/runlog.py` shows
+which pins are stuck or dead, the order, and the `SENSOR_MAP` line to paste.
+
 ---
 
 ## Building from the terminal (optional)

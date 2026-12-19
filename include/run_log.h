@@ -31,7 +31,8 @@ typedef enum {
     LOG_GAP,        /* line went into the blind gap: bits = last reading before it */
     LOG_FINISH,
     LOG_STOP,       /* SW2 pressed while running */
-    LOG_TIMEOUT     /* turn found no line */
+    LOG_TIMEOUT,    /* turn found no line */
+    LOG_RAW         /* sensor sweep: bits = raw pins S<row>0..7 (1 = line), logged on change */
 } log_type_t;
 
 enum { LOG_CHOICE_LEFT = 1, LOG_CHOICE_STRAIGHT, LOG_CHOICE_RIGHT, LOG_CHOICE_UTURN };

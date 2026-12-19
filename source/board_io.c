@@ -100,35 +100,31 @@ uint8_t Sensors_ReadRow(uint8_t row)
     return v;
 }
 
-static uint8_t reverse8(uint8_t b)
-{
-    b = (uint8_t)((b & 0xF0U) >> 4 | (b & 0x0FU) << 4);
-    b = (uint8_t)((b & 0xCCU) >> 2 | (b & 0x33U) << 2);
-    b = (uint8_t)((b & 0xAAU) >> 1 | (b & 0x55U) << 1);
-    return b;
-}
+static const int8_t s_map[8] = SENSOR_MAP;
 
-uint8_t Sensors_ReadLine(void)
+uint8_t Sensors_ReadRaw(void)
 {
     uint8_t v = Sensors_ReadRow(SENSOR_ROW);
 #if !SENSOR_LINE_IS_HIGH
     v = (uint8_t)~v;
 #endif
-    v &= (uint8_t)~(SENSOR_IGNORE_RAW);
-#if SENSOR_REVERSE_ORDER
-    v = reverse8(v);
-#else
-    (void)reverse8;
-#endif
+    return v;
+}
+
+/* raw pins -> positions, left-most = bit 0, per SENSOR_MAP */
+uint8_t Sensors_ReadLine(void)
+{
+    uint8_t raw = Sensors_ReadRaw(), v = 0;
+    for (uint8_t k = 0; k < 8U; k++)
+        if (s_map[k] >= 0 && (raw & (1U << (uint8_t)s_map[k])) != 0U) v |= (uint8_t)(1U << k);
     return v;
 }
 
 uint8_t Sensors_ValidMask(void)
 {
-    uint8_t m = (uint8_t)~(SENSOR_IGNORE_RAW);
-#if SENSOR_REVERSE_ORDER
-    m = reverse8(m);
-#endif
+    uint8_t m = 0;
+    for (uint8_t k = 0; k < 8U; k++)
+        if (s_map[k] >= 0) m |= (uint8_t)(1U << k);
     return m;
 }
 

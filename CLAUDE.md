@@ -6,8 +6,8 @@ NXPCUP shield. Upstream docs: https://gitfront.io/r/cristiannxp/xHvo63TFm7h4/NXP
 
 ## Hardware
 - 8 IR line sensors behind LM339 comparators, read as digital GPIO. Thresholds come from
-  pots RV1/RV2. The pin config defines two groups, S00..S07 and S10..S17. Which group is the
-  bar, its order and its polarity are not yet confirmed: run `APP_MODE_CALIB`.
+  pots RV1/RV2. The bar is S10..S17. Position order is `SENSOR_MAP` in Config.h, measured
+  with the SW3 sweep (LINEFOLLOW mode) + `tools/runlog.py`. S14/S15 are stuck black.
 - 2 DC motors driven by DRV8833 H-bridges. PWM comes from CTIMER0, and the direction
   pins are GPIO0 24 and GPIO0 27 (see `HbridgeInit` in `source/main.c`).
 - `HbridgeSpeed(&g_hbridge, speed1, speed2)` takes speeds from -100 to 100.

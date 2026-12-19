@@ -28,14 +28,14 @@
    0 if it reads 0 on the line. */
 #define SENSOR_LINE_IS_HIGH   1
 
-/* Sensor index 0 should be the LEFT-most sensor (looking in the
-   driving direction). If index 0 is on the right, set this to 1. */
-#define SENSOR_REVERSE_ORDER  1   /* CONFIRMED: S17 is the car's left-most sensor */
-
-/* Sensors to ignore (bit i = raw sensor S<row>i, before SENSOR_REVERSE_ORDER).
-   They always read "no line". S14 and S15 read black on white at every RV1
-   setting where the others work, so they are ignored: 0x30. */
-#define SENSOR_IGNORE_RAW     0x30U
+/* Physical order of the bar: entry k = the sensor at position k, counted from the car's
+   LEFT (looking in the driving direction), as its pin number i of S<row>i.
+   -1 = a position whose sensor is not used (broken): it always reads "no line".
+   Measure it with the SW3 sensor sweep in LINEFOLLOW mode + tools/runlog.py, which
+   prints the line to paste here.
+   S17 is left-most (CONFIRMED). S14 and S15 read black on white at every RV1 setting,
+   so they are not used; where they sit, and the order of the rest, is NOT confirmed. */
+#define SENSOR_MAP            { 7, 6, -1, -1, 3, 2, 1, 0 }
 
 /* ==========================================================
    MOTORS (fill these in after the HW test)

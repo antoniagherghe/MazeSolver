@@ -151,19 +151,13 @@ bool Sw3_IsPressed(void) { return false; }
 bool Sw3_WasPressed(void) { return false; }
 uint8_t Sensors_ReadRow(uint8_t row) { (void)row; return 0; }
 
-static uint8_t reverse8(uint8_t b)
-{
-    b = (uint8_t)((b & 0xF0U) >> 4 | (b & 0x0FU) << 4);
-    b = (uint8_t)((b & 0xCCU) >> 2 | (b & 0x33U) << 2);
-    b = (uint8_t)((b & 0xAAU) >> 1 | (b & 0x55U) << 1);
-    return b;
-}
+uint8_t Sensors_ReadRaw(void) { return 0; }
+/* the simulated bar is already in position order; SENSOR_MAP only says which are used */
 uint8_t Sensors_ValidMask(void)
 {
-    uint8_t m = (uint8_t)~(SENSOR_IGNORE_RAW);
-#if SENSOR_REVERSE_ORDER
-    m = reverse8(m);
-#endif
+    static const int8_t map[8] = SENSOR_MAP;
+    uint8_t m = 0;
+    for (int k = 0; k < 8; k++) if (map[k] >= 0) m |= (uint8_t)(1U << k);
     return m;
 }
 uint8_t Sensors_ReadLine(void)

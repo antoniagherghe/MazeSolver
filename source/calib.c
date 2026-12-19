@@ -139,7 +139,8 @@ static void sweep(void)
     PRINTF("\r\n--- Config.h %s---\r\n", ok ? "" : "(check the warnings above) ");
     PRINTF("#define SENSOR_ROW            %d\r\n", g);
     PRINTF("#define SENSOR_LINE_IS_HIGH   %d\r\n", lineHigh);
-    PRINTF("#define SENSOR_REVERSE_ORDER  %d\r\n", (down > up) ? 1 : 0);
+    PRINTF("(order: %s. Set SENSOR_MAP with the SW3 sweep in LINEFOLLOW mode, see README)\r\n",
+           (down > up) ? "S<row>7 on the left" : "S<row>0 on the left");
     PRINTF("---------------\r\n");
     PRINTF("Back to LIVE. Press SW2 to sweep again.\r\n\r\n");
 }

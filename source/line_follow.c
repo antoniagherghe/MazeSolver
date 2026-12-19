@@ -1,5 +1,5 @@
 /* Line follower for a track of straight lines and 90-degree junctions (left-hand rule),
- * 8 digital sensors, some of them ignored (SENSOR_IGNORE_RAW).
+ * 8 digital sensors, some of them not used (-1 in SENSOR_MAP).
  *
  *  - SW2 starts (LED blinks fast during the start delay) and stops.
  *  - Line position: average of active sensors, -3500 (left) .. +3500 (right).
@@ -35,7 +35,7 @@
 #include "run_log.h"
 #include "fsl_debug_console.h"
 
-typedef enum { ST_IDLE, ST_ARMING, ST_RUN, ST_JUNCTION, ST_SPIN, ST_DONE } lf_state_t;
+typedef enum { ST_IDLE, ST_ARMING, ST_RUN, ST_JUNCTION, ST_SPIN, ST_DONE, ST_SWEEP } lf_state_t;
 typedef enum { SPIN_STOP, SPIN_SEEK, SPIN_ALIGN, SPIN_SETTLE } spin_phase_t;
 
 #define LEFT_EDGE   0x03U   /* positions 0-1 (line order, 0 = left) */
@@ -482,7 +482,8 @@ static void step_spin(lf_t *lf, const lf_masks_t *m, uint8_t bits, uint8_t n, in
 static void update_led(const lf_t *lf, uint32_t now, uint32_t *tLed)
 {
     /* off idle, fast blink arming, on running/done, slow blink turning */
-    uint32_t period = (lf->st == ST_ARMING) ? 80U : (lf->st == ST_SPIN) ? 300U : 0U;
+    uint32_t period = (lf->st == ST_ARMING) ? 80U : (lf->st == ST_SPIN) ? 300U
+                    : (lf->st == ST_SWEEP) ? 600U : 0U;
     if (period) {
         if ((uint32_t)(now - *tLed) >= period) { *tLed = now; LedRed_Toggle(); }
     } else {
@@ -517,9 +518,47 @@ static void idle_print(uint32_t now)
 #endif
 }
 
+/* ---------------------------------------------------------------- sensor sweep
+   SW3 while idle: record the raw sensor pins (every change) while a line is slid under
+   the bar from the car's LEFT to its RIGHT, several times. SW3 (or SW2) again: save.
+   tools/runlog.py works out the physical order and prints SENSOR_MAP. Motors stay off. */
+
+static void start_sweep(lf_t *lf, uint32_t now)
+{
+    lf->st = ST_SWEEP;
+    lf->lastBits = Sensors_ReadRaw();
+    lf->tState = now;
+    RunLog_Start(now, 0xFFU);
+    RunLog_Add(now, LOG_RAW, lf->lastBits, 0, 0, 0);
+#if DEBUG_PRINT
+    PRINTF("SWEEP: slide a line under the bar from LEFT to RIGHT a few times, then SW3\r\n");
+#endif
+}
+
+static void step_sweep(lf_t *lf, uint32_t now)
+{
+    uint8_t raw = Sensors_ReadRaw();
+    /* on change, and once a second so the 16-bit time stamps can be unwrapped */
+    if (raw != lf->lastBits || (uint32_t)(now - lf->tState) >= 1000U) {
+        RunLog_Add(now, LOG_RAW, raw, 0, 0, 0);
+        lf->lastBits = raw;
+        lf->tState = now;
+    }
+}
+
+static void end_sweep(lf_t *lf)
+{
+    lf->st = ST_IDLE;
+    RunLog_Add(Millis(), LOG_STOP, Sensors_ReadRaw(), 0, 0, 0);
+    save_log();
+}
+
 static void handle_button(lf_t *lf, uint32_t now)
 {
-    if (!Sw2_WasPressed()) return;
+    bool sw2 = Sw2_WasPressed(), sw3 = Sw3_WasPressed();
+    if (lf->st == ST_SWEEP) { if (sw2 || sw3) end_sweep(lf); return; }
+    if (sw3 && (lf->st == ST_IDLE || lf->st == ST_DONE)) { start_sweep(lf, now); return; }
+    if (!sw2) return;
     if (lf->st == ST_IDLE || lf->st == ST_DONE) { lf->st = ST_ARMING; lf->tState = now; }
     else halt(lf, ST_IDLE, LOG_STOP, "STOP (button)");
 }
@@ -560,6 +599,7 @@ void LineFollow_Run(void)
         if ((uint32_t)(now - tLoop) < LF_LOOP_MS) continue;
         tLoop = now;
 
+        if (lf.st == ST_SWEEP) { step_sweep(&lf, now); continue; }
         if (lf.st == ST_IDLE || lf.st == ST_ARMING || lf.st == ST_DONE) {
             if (lf.st == ST_IDLE) idle_print(now);
             continue;

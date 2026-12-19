@@ -13,7 +13,8 @@ uint32_t Millis(void);
 void     DelayMs(uint32_t ms);
 
 uint8_t  Sensors_ReadRow(uint8_t row);  /* raw GPIO bits, bit i = S(row)i */
-uint8_t  Sensors_ValidMask(void);       /* line-order bits of the sensors not ignored */
+uint8_t  Sensors_ValidMask(void);       /* line-order bits of the sensors used (SENSOR_MAP) */
+uint8_t  Sensors_ReadRaw(void);         /* row SENSOR_ROW, 1 = line, bit i = pin S<row>i */
 uint8_t  Sensors_ReadLine(void);        /* configured row, bit i = sensor i sees line,
                                            bit 0 = left-most */
 
