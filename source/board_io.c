@@ -173,6 +173,9 @@ void Motors_Set(int16_t left, int16_t right)
 #endif
     left  = weak_boost(left);
     right = weak_boost(right);
+    /* battery: a full pack drives every duty faster, so scale them all */
+    left  = (int16_t)((float)left * MOTOR_DUTY_SCALE);
+    right = (int16_t)((float)right * MOTOR_DUTY_SCALE);
 #if MOTOR_LEFT_CHANNEL == 1
     HbridgeSpeed(&g_hbridge, left, right);
 #else

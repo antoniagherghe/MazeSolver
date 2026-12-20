@@ -57,6 +57,11 @@
    [CALIBRATE] 1.4 drifted ~15 deg in 2 s (weak wheel still slower) -> 1.5. */
 #define MOTOR_WEAK_GAIN       1.5f
 
+/* Every motor duty is multiplied by this, after the other corrections. All modes were tuned on
+   a part-charged 2S pack; a full pack (8.4 V) is ~15 % faster, so 0.85 brings it back. Raise
+   it toward 1.0 as the pack runs down if the car gets sluggish or stalls.        [CALIBRATE] */
+#define MOTOR_DUTY_SCALE      0.85f
+
 /* ==========================================================
    HW TEST
    ========================================================== */
