@@ -234,6 +234,9 @@
    at an angle: a junction is ignored (keep following), a lost line uses explorer rules.
    (On the mat a junction counted too early made the car take the NEXT route turn.) */
 #define LF_ROUTE_EVENT_FRAC   0.5f
+/* all black this soon after GO, before any junction or corner, is not saved as a finish
+   (sensors dark or car lifted): protects the route */
+#define LF_FINISH_MIN_RUN_MS  1500
 #define LF_START_DELAY_MS     1000  /* after pressing SW2 */
 #define LF_TELEMETRY_MS       200   /* print period when DEBUG_PRINT */
 

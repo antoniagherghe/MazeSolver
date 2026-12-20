@@ -566,6 +566,17 @@ void LineFollow_Run(void)
            a car lifted off the mat also reads all black, and must not save a false course */
         if (n == validCount && (st == ST_RUN || st == ST_JUNCTION)) {
             if (!allBlack) { allBlack = true; tAllBlack = now; }
+            if ((uint32_t)(now - tAllBlack) >= LF_FINISH_MS && s_rec.count == 0U &&
+                (uint32_t)(tAllBlack - tRun) < LF_FINISH_MIN_RUN_MS) {
+                /* all black right after GO: no real course is that short. Sensors dark (shield
+                   without battery power, IR LEDs off) or a car lifted off the mat: stop and
+                   save nothing, so the stored route survives */
+                st = ST_DONE; stop_motors();
+#if DEBUG_PRINT
+                PRINTF("ALL BLACK at start: sensors dark? nothing saved\r\n");
+#endif
+                continue;
+            }
             if ((uint32_t)(now - tAllBlack) >= LF_FINISH_MS) {
                 st = ST_DONE; stop_motors();
                 (void)Course_Add(&s_rec, EV_FINISH, 0U, 'S', (uint32_t)(tAllBlack - tSeg));
