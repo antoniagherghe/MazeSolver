@@ -21,6 +21,13 @@ spd 21 "CL:L@1500 F"
 spd 22 "CL:L@1500 F"
 spd 23 "JS:LS@100 F"
 spd 24 "JS:LS@1500 CL:L@1500 F"
+# the same route runs, faster: SW3 held 1 s = aggressive, 2 s = aggressiver
+for h in 1000 2000; do
+  for s in 19 21 24; do
+    case $s in 19) r="JL:LR@100 F";; 21) r="CL:L@1500 F";; 24) r="JS:LS@1500 CL:L@1500 F";; esac
+    echo "## $s hold $h [$r]: $(HOLD=$h SPD="$r" "$OUT/sim" $s | grep -E "$PAT|GO" | tr '\n' ' ')"
+  done
+done
 gcc -O1 -w -I"$HERE" -I"$ROOT/include" -o "$OUT/test_course" "$HERE/test_course.c" "$ROOT/source/course.c"
 "$OUT/test_course"
 gcc -O1 -Wall -Wextra -I"$HERE" -I"$ROOT/include" -o "$OUT/test_route" "$HERE/test_route.c" "$ROOT/source/route.c" "$ROOT/source/course.c"

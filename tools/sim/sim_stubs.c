@@ -31,7 +31,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 static uint32_t t; static int scen; static int16_t L,R; static uint32_t tEnd=8000; static int maxAvg;
-uint32_t Millis(void){ t++; if(t>tEnd){printf("[end t=%u] SPEED max=%d\n",t,maxAvg); exit(0);} return t/4; } /* 4 calls per ms */
+static uint32_t tPress3, shiftMs;   /* SW3 hold: scripts run on the clock minus the hold time */
+uint32_t Millis(void){ t++; if(t>tEnd+4*shiftMs){printf("[end t=%u] SPEED max=%d\n",t,maxAvg); exit(0);} return t/4; } /* 4 calls per ms */
 void DelayMs(uint32_t ms){ t+=ms*4; }
 uint8_t Sensors_ValidMask(void){ return 0xF3; }
 static uint32_t tPhase; static int phase=0;
@@ -41,7 +42,7 @@ static void quick_stop_check(uint32_t ms){
   if (L==0 && R==0) { if (!tStill) tStill=ms; else if (ms-tStill > 200) { printf("FAIL: long stop before the turn\n"); exit(1); } }
   else tStill=0; }
 uint8_t Sensors_ReadLine(void){
-  uint32_t ms=t/4; uint8_t b=0; const uint8_t C=0x30; /* wide line centred: sensors 4,5 */
+  uint32_t ms=t/4 - shiftMs; uint8_t b=0; const uint8_t C=0x30; /* wide line centred: sensors 4,5 */
   if (scen==1){ /* left 90 corner */
     if (ms<2000) b=C; else if(ms<2040) b=0x33; else if (phase==0 && L==R) b=0x03;
     else { if(!phase){phase=1;tPhase=ms;} uint32_t d=ms-tPhase; b = d<300?0: d<320?0x01: d<340?0x03: d<360?0x02: C; }
@@ -140,8 +141,14 @@ static int pressed=0;
 static bool press(void){ if(!pressed && t>40){pressed=1; return true;} return false; }
 bool Sw2_WasPressed(void){ return !getenv("SPD") && press(); }
 bool Sw3_WasPressed(void){ return getenv("SPD") && press(); }
+/* HOLD=ms: how long SW3 stays down after the press (1000 = aggressive, 2000 = aggressiver) */
+
+bool Sw3_IsPressed(void){ const char *h=getenv("HOLD"); if(!h) return false;
+  if(!tPress3) tPress3=t; bool down = (t - tPress3)/4 < (uint32_t)atoi(h);
+  if (!down && !shiftMs) shiftMs = (t - tPress3)/4;
+  return down; }
 void Motors_Set(int16_t l,int16_t r){ if ((l+r)/2>maxAvg) maxAvg=(l+r)/2; if((l!=L||r!=R) && getenv("MV")) printf("    motors t=%u L=%d R=%d\n",t/4,l,r); L=l;R=r; }
-void Motors_Stop(void){L=R=0;} void Motors_Brake(void){L=R=0;}
+void Motors_Stop(void){L=R=0;} void Motors_Brake(void){ if((L||R) && getenv("MV")) printf("    motors t=%u BRAKE\n",t/4); L=R=0;}
 void PrintBits(uint8_t v){ for(int i=0;i<8;i++) putchar((v>>i)&1?'1':'0'); }
 void LineFollow_Run(void);
 int main(int c,char**v){ scen=atoi(v[1]); if(scen==20) scen=1; tEnd=4*((scen==2||scen>=15)?6000:4000); LineFollow_Run(); }

@@ -21,7 +21,7 @@ def parse(text):
     recs, cur = {}, None
     for line in text.splitlines():
         line = line.strip()
-        m = re.match(r'#COURSE RUN (\d+) (\d+) (explorer|speedster) (\d+)', line)
+        m = re.match(r'#COURSE RUN (\d+) (\d+) (explorer|speedster|aggressive|aggressiver) (\d+)', line)
         if m:                           # a stored run: listed with its time, not drawn
             cur = ('RUN', int(m.group(1)))
             recs.setdefault('RUNS', []).append(dict(seq=int(m.group(1)), who=m.group(3),
@@ -91,7 +91,7 @@ TURN_WORD = {'L': 'left', 'S': 'straight', 'R': 'right', 'B': 'back'}
 
 
 def newest_speedster(recs):
-    runs = [r for r in recs.get('RUNS') or [] if r['who'] == 'speedster' and r['ev']]
+    runs = [r for r in recs.get('RUNS') or [] if r['who'] != 'explorer' and r['ev']]
     return max(runs, key=lambda r: r['seq']) if runs else None
 
 
@@ -140,7 +140,7 @@ def table(recs):
     rows = []
     spd = newest_speedster(recs)
     sets = [('Speedster route (the steps on the map)', recs.get('PLAN')),
-            (f'Newest speedster run (#{spd["seq"]})' if spd else '', spd['ev'] if spd else None),
+            (f'Newest route run (#{spd["seq"]}, {spd["who"]})' if spd else '', spd['ev'] if spd else None),
             ('Explorer recording', recs.get('RAW'))]
     for title, ev in sets:
         if not ev: continue
@@ -181,7 +181,7 @@ def runs_table(recs):
         return ''
     out = ['<h3>Runs stored on the car (newest first)</h3><table><tr><th>run</th><th>who</th><th>result</th><th>time</th></tr>']
     for seq, who, result, secs in rows:
-        style = ' style="color:#8250df;font-weight:600"' if who == 'speedster' else ''
+        style = ' style="color:#8250df;font-weight:600"' if who != 'explorer' else ''
         out.append(f'<tr><td>{seq}</td><td{style}>{who}</td><td>{result}</td><td>{secs}</td></tr>')
     out.append('</table>')
     return '\n'.join(out)
@@ -197,7 +197,7 @@ td,th{{border:1px solid #d0d7de;padding:4px 10px;text-align:left}} .k span{{disp
 {sub}<p><b>{html.escape(summary(recs))}</b></p>
 <p class="k"><span>&#9679; <b style="color:#0969da">start</b></span><span><b style="color:#bf8700">&#9679; junction</b></span>
 <span><b style="color:#6e7781">&#9679; corner</b></span><span><b style="color:#cf222e">&#9679; dead end</b></span>
-<span><b style="color:#1a7f37">green = speedster route, numbered by step</b></span><span style="color:#8250df">purple dashed = newest speedster run</span><span style="color:#999">grey = explorer, dashed stub = branch not taken</span></p>
+<span><b style="color:#1a7f37">green = speedster route, numbered by step</b></span><span style="color:#8250df">purple dashed = newest route run (speedster / aggressive / aggressiver)</span><span style="color:#999">grey = explorer, dashed stub = branch not taken</span></p>
 {svg(recs)}
 {runs_table(recs)}
 {table(recs)}

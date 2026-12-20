@@ -40,9 +40,13 @@ typedef struct {
     crs_event_t ev[CRS_MAX_EVENTS];
 } crs_plan_t;
 
-/* info: bit 15 = a speedster run (else explorer), bits 0-14 = run time in 10 ms units */
-#define CRS_INFO_SPEEDSTER   0x8000U
-#define CRS_INFO_TIME_MASK   0x7FFFU
+/* info: bit 15 = a run on the stored route (else explorer). Explorer: bits 0-14 = run time in
+   10 ms units. Route run: bits 13-14 = speed level (0 speedster, 1 aggressive, 2 aggressiver),
+   bits 0-12 = run time in 10 ms units (max 81.9 s) */
+#define CRS_INFO_SPEEDSTER        0x8000U
+#define CRS_INFO_TIME_MASK        0x7FFFU
+#define CRS_INFO_LEVEL_SHIFT      13U
+#define CRS_INFO_ROUTE_TIME_MASK  0x1FFFU
 
 void     Course_Reset(crs_plan_t *p);
 bool     Course_Add(crs_plan_t *p, uint8_t type, uint8_t exits, char turn, uint32_t segMs);

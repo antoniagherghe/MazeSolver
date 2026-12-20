@@ -161,6 +161,23 @@ static int16_t weak_boost(int16_t ch)
     return (int16_t)v;
 }
 
+/* A wheel starting from standstill gets MOTOR_KICK_DUTY (not scaled) for MOTOR_KICK_MS:
+   the scaled-down duty alone does not beat static friction. */
+static bool s_still[2] = { true, true };
+static uint32_t s_kickUntil[2];
+
+static int16_t start_kick(int w, int16_t duty)
+{
+    uint32_t now = Millis();
+    if (duty == 0) { s_still[w] = true; return 0; }
+    if (s_still[w]) { s_still[w] = false; s_kickUntil[w] = now + MOTOR_KICK_MS; }
+    if ((int32_t)(now - s_kickUntil[w]) < 0) {
+        int16_t a = (duty < 0) ? (int16_t)-duty : duty;
+        if (a < MOTOR_KICK_DUTY) return (int16_t)((duty < 0) ? -MOTOR_KICK_DUTY : MOTOR_KICK_DUTY);
+    }
+    return duty;
+}
+
 void Motors_Set(int16_t left, int16_t right)
 {
     left  = min_duty(left);
@@ -173,6 +190,11 @@ void Motors_Set(int16_t left, int16_t right)
 #endif
     left  = weak_boost(left);
     right = weak_boost(right);
+    /* battery: a full pack drives every duty faster, so scale them all */
+    left  = (int16_t)((float)left * MOTOR_DUTY_SCALE);
+    right = (int16_t)((float)right * MOTOR_DUTY_SCALE);
+    left  = start_kick(0, left);
+    right = start_kick(1, right);
 #if MOTOR_LEFT_CHANNEL == 1
     HbridgeSpeed(&g_hbridge, left, right);
 #else
@@ -180,5 +202,5 @@ void Motors_Set(int16_t left, int16_t right)
 #endif
 }
 
-void Motors_Stop(void)  { HbridgeSpeed(&g_hbridge, 0, 0); }
-void Motors_Brake(void) { HbridgeBrake(&g_hbridge); }
+void Motors_Stop(void)  { HbridgeSpeed(&g_hbridge, 0, 0); s_still[0] = s_still[1] = true; }
+void Motors_Brake(void) { HbridgeBrake(&g_hbridge); s_still[0] = s_still[1] = true; }
