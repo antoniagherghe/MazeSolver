@@ -61,6 +61,10 @@
    a part-charged 2S pack; a full pack (8.4 V) is ~15 % faster, so 0.85 brings it back. Raise
    it toward 1.0 as the pack runs down if the car gets sluggish or stalls.        [CALIBRATE] */
 #define MOTOR_DUTY_SCALE      0.85f
+/* A wheel starting from standstill (after a stop or brake) gets at least this duty, unscaled,
+   for MOTOR_KICK_MS, to break static friction. Stalls at start -> raise either. [CALIBRATE] */
+#define MOTOR_KICK_DUTY       35
+#define MOTOR_KICK_MS         60
 
 /* ==========================================================
    HW TEST
